@@ -1,0 +1,4 @@
+interface:
+  display_name: "仓储人物画像"
+  short_description: "查询当前员工的岗位、可见仓库和最近三十天本人经办的仓储单据"
+  default_prompt: "用 $wms-person-profile 查一下我的岗位和能看到的仓库。"
