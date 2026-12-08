@@ -1,6 +1,6 @@
 ---
 name: wms-report-query
-description: 通过谷神仓储 MCP 的 wms.queryReportByPage 按员工说的报表或单据名称查找当前账号可查询的入口。适用于模糊名称匹配、按 PageID 查报表、按日期查单据列表或总数、按完整单号查业务明细。
+description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单号跨类型查单据、按日期查清单和总数，以及查询当前员工可见的单据类型。仅提供 wms.queryBills 的项目也可查单据。
 ---
 
 # 谷神仓储报表与单据查询
@@ -13,10 +13,24 @@ description: 通过谷神仓储 MCP 的 wms.queryReportByPage 按员工说的报
 
 - **确认没有安装或配置谷神仓储 MCP**。先提示「当前客户端未安装或配置谷神仓储 MCP，请先添加连接」，本轮暂停查询。已配置但关闭时，提示启用连接。
 - **确认未登录或登录已过期**。如果客户端显示需要授权，或调用返回明确的未登录、401、令牌过期，先提示「请先登录谷神仓储 MCP，登录后我再继续查询」。用户登录后重新发现工具并继续原查询。
-- **已连接但工具未列出**。重新发现一次仓储工具。仍缺少时，提示「谷神 MCP 已连接，但当前连接没有仓储报表查询工具」，请核对连接目标或工具是否启用。
+- **已连接但工具未列出**。重新发现一次仓储工具。如果当前项目仅提供 `wms.queryBills`，单据查询按下节调用。员工需要报表时，说明当前连接缺少 `wms.queryReportByPage`。两种工具都缺少时，提示核对目标连接或工具启用状态。
 - **暂时无法确认连接状态**。说明实际观察到的错误。工具未列出、网络超时和报表权限不足分别处理，只有取得相应证据时才判断未安装或未登录。
 
 发现工具且连接可用后，直接按下文调用。登录通过客户端提供的流程完成。
+
+## 仅有 wms.queryBills 或需要翻页查看同号候选
+
+优先使用员工指定的项目连接。多条连接都可能是目标时，先确认项目。切换项目后重新读取可见类型目录。
+
+当前连接仅提供 `wms.queryBills` 时，直接传以下顶层参数。两个工具都可用时，通常用下文的报表与单据入口；若 `BILLS/DETAIL` 返回 `E_BILL_NOT_UNIQUE` 且 `candidatePagination.hasMore=true`，员工要看后续候选时，可用同一连接的 `wms.queryBills` 分页。
+
+| 员工需要 | wms.queryBills 调用 |
+|---|---|
+| 按完整单号找单头 | `mode=FIND`、`billCode`。已知类型可加 `billType`。展开同号候选时沿用原单号、类型条件和候选页大小，按 `pagination.hasMore` 翻页。命中多条时请员工选择。 |
+| 按类型和日期查清单或张数 | `mode=LIST`、`billType`、`startDate`、`endDate`，日期为 `yyyy-MM-dd`，含首尾两天。清单读 `items`，张数读 `pagination.totalCount`。 |
+| 查看可见类型 | `mode=CATALOG`，可传 `billType` 作名称关键词。后续用返回的 `billTypeCode` 查询。 |
+
+分页使用 `pageNo` 和 `pageSize`。返回 `AMBIGUOUS_TYPE` 时展示候选，员工选定后按编码重查；返回 `PARTIAL` 时说明 `coverage` 中未覆盖的范围。直接调用 `FIND` 取得的是单头，员工要求物资行时需有支持该类型明细的入口。
 
 ## 员工只知道名称时
 
