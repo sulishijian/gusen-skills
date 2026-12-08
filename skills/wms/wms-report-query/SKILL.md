@@ -18,11 +18,11 @@ description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单
 
 发现工具且连接可用后，直接按下文调用。登录通过客户端提供的流程完成。
 
-## 仅有 wms.queryBills 或需要翻页查看同号候选
+## 兼容仅提供 wms.queryBills 的项目
 
 优先使用员工指定的项目连接。多条连接都可能是目标时，先确认项目。切换项目后重新读取可见类型目录。
 
-当前连接仅提供 `wms.queryBills` 时，直接传以下顶层参数。两个工具都可用时，通常用下文的报表与单据入口；若 `BILLS/DETAIL` 返回 `E_BILL_NOT_UNIQUE` 且 `candidatePagination.hasMore=true`，员工要看后续候选时，可用同一连接的 `wms.queryBills` 分页。
+当前连接仅提供 `wms.queryBills` 时，直接传以下顶层参数。有 `wms.queryReportByPage` 时按下文使用报表与单据入口。
 
 | 员工需要 | wms.queryBills 调用 |
 |---|---|
@@ -68,7 +68,7 @@ description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单
 | 参数 | 用法 |
 |---|---|
 | `pageId` | 必填。按名称搜索传 `SEARCH`，查单据传 `BILLS`，浏览报表目录传 `REPORTS`，查原生报表传实际 PageID。 |
-| `operation` | 建议显式传。按名称搜索传 `SEARCH`。单据支持 `CATALOG`、`LIST`、`SUM`、`DETAIL`、`SCHEMA`。报表支持 `REPORT`、`query`、`schema`。 |
+| `operation` | 建议显式传。按名称搜索传 `SEARCH`。单据支持 `CATALOG`、`LIST`、`SUM`、`FIND`、`DETAIL`、`SCHEMA`。报表支持 `REPORT`、`query`、`schema`。 |
 | `filters` | 筛选条件的 **JSON 字符串**。在工具调用中把内层对象序列化一次，字段名按下表。 |
 | `pageNo` | 正整数字符串，首页传 `"1"`。仅在用户的查询范围需要时继续翻页。 |
 | `pageSize` | 正整数字符串，最多 100。显式传值以避免各模式默认值不同。 |
@@ -83,6 +83,7 @@ description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单
 | `CATALOG` | `billtypeCode` 可选，传类型编码或名称关键词 | `items` 返回 `billTypeCode`、`billTypeName`、`searchByDate`、`searchByCode`，分别用于选类型、判断能否按日期或按单号查询 |
 | `LIST` | 必填 `billtypeCode`、`startDate`、`endDate`，日期格式 `yyyy-MM-dd`，含结束当天 | `items` 和 `pagination.totalCount` |
 | `SUM` | 与 `LIST` 相同 | `billCount` 是单据总数，`dateBasis` 和 `dateField` 说明按哪个日期统计 |
+| `FIND` | `billCode` 必填，`billtypeCode` 可选。仅知道完整单号或要核对单据类型时使用 | 从 `items` 读取匹配的单头，按 `pagination.hasMore` 和员工需要翻页 |
 | `DETAIL` | `billCode` 必填，`billtypeCode` 可选。跨类型结果有歧义时补指定类型 | `bill` 是单头基本信息，`items` 是分页物资明细。具体明细能力以返回状态为准 |
 
 ```json
@@ -100,7 +101,7 @@ description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单
 展示列表和汇总时注明实际日期口径。`dateBasis=BILL_DATE` 表示业务日期，`SYSTEM_DATE` 表示系统日期，具体字段以 `dateField` 为准。汇总为 0 时也保留日期口径。旧版本列表可从行内的 `DATE_BASIS` 读取口径。响应缺少口径时说明工具未返回。
 
 - `E_BILL_NOT_FOUND` 表示当前可查询范围内没有找到该单号。提示核对完整单号及单据类型。
-- `E_BILL_NOT_UNIQUE` 时展示 `candidates` 中可用于区分的类型、机构或仓库。候选类型明确后，将该行的 `BILL_TYPE_CODE` 填入 `filters.billtypeCode` 重查。同一类型仍有多条时，说明详情入口无法仅凭单号和类型定位。若 `candidatePagination.hasMore` 为真，注明当前展示的候选数量及总数。
+- `E_BILL_NOT_UNIQUE` 时展示 `candidates` 中可用于区分的类型、机构或仓库。若 `candidatePagination.hasMore` 为真且员工要看下一页，继续调用 `wms.queryReportByPage`，传 `pageId=BILLS`、`operation=FIND`，保留原 `filters` 和候选页大小，页码加一。员工选定类型后，将该行的 `BILL_TYPE_CODE` 填入 `filters.billtypeCode` 查 `DETAIL`。同一类型仍有多条时，说明还需可区分的条件。
 
 ## 按 PageID 查报表
 
