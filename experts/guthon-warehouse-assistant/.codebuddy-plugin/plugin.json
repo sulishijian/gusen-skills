@@ -1,0 +1,66 @@
+{
+  "name": "guthon-warehouse-assistant",
+  "version": "1.0.0",
+  "description": "Employee assistant for stock inquiries, warehouse bill lookup and customer pickup order reconciliation using Guthon WMS MCP.",
+  "author": {
+    "name": "谷神仓储"
+  },
+  "agents": [
+    "./agents/guthon-warehouse-assistant.md"
+  ],
+  "skills": [
+    "./skills/wms-stock-query",
+    "./skills/wms-report-query",
+    "./skills/wms-pickup-stock-check",
+    "./skills/wms-oxr"
+  ],
+  "expertType": "agent",
+  "agentName": "guthon-warehouse-assistant",
+  "displayName": {
+    "zh": "谷神仓储业务助手",
+    "en": "Guthon Warehouse Assistant"
+  },
+  "profession": {
+    "zh": "仓储查询与客户提单核对",
+    "en": "Warehouse Inquiry and Pickup Order Review"
+  },
+  "displayDescription": {
+    "zh": "查库存、查业务单据，按客户提单逐行核对库存批次和可供量。",
+    "en": "Query stock and bills and reconcile pickup lines with available stock."
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "02-Engineering",
+  "defaultInitPrompt": {
+    "zh": "查一下本月的客户提单有几张",
+    "en": "Count customer pickup orders this month."
+  },
+  "plugin": "guthon-warehouse-assistant",
+  "tags": [
+    {
+      "zh": "库存查询",
+      "en": "Stock"
+    },
+    {
+      "zh": "单据查询",
+      "en": "Bills"
+    },
+    {
+      "zh": "提单核库存",
+      "en": "Pickup reconciliation"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "帮我查一下当前可见的库存汇总",
+      "en": "Summarize current visible stock."
+    },
+    {
+      "zh": "查一下本周的出库实提单有几张",
+      "en": "Count actual outbound bills this week."
+    },
+    {
+      "zh": "帮我把这张客户提单逐行核对库存，有多个批次的标出来",
+      "en": "Match each pickup line to stock and flag ambiguous batches."
+    }
+  ]
+}
