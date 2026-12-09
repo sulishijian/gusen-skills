@@ -73,6 +73,21 @@ description: 通过谷神仓储 MCP 按名称或 PageID 查报表，按完整单
 | `pageNo` | 正整数字符串，首页传 `"1"`。仅在用户的查询范围需要时继续翻页。 |
 | `pageSize` | 正整数字符串，最多 100。显式传值以避免各模式默认值不同。 |
 
+## 多单、多页和跨月统计
+
+一次请求优先覆盖员工所需的整个日期区间。只问张数且入口支持所有筛选时用 SUM；做按月或品名统计时优先按范围查含所需字段的报表，在本地分组。已有完整单号清单时直接查这些单，保留顺序、前导零、已知类型以及每项与原问题的对应关系。只要单头用 FIND，只有需要物资行才用 DETAIL。不同重量单位分列，或按已确认的换算关系归一后合计；保留原单位和缺数范围。
+
+先在已选连接读一次 `pageId=BILLS, operation=SCHEMA`。本轮可复用同项目、同账号的能力结果。若响应的 `batch` 声明 BATCH，用一次 `wms.queryReportByPage` 承载最多 `maxRequests` 项查询（本版 50）。员工给 50 个单号时，将 50 项放进同一批。外层传 `pageId=BATCH`、`operation=BATCH`，将下面的对象序列化一次作为顶层 `filters`；子项的 `filters` 保持对象：
+
+```json
+{"requests":[{"pageId":"BILLS","operation":"DETAIL","filters":{"billCode":"示例完整单号A"}},{"pageId":"BILLS","operation":"DETAIL","filters":{"billCode":"示例完整单号B"}}]}
+```
+
+- 子项支持 BILLS 的 FIND、DETAIL、LIST、SUM，或已查过 Schema 的原生 PageID 的 REPORT、QUERY。已知同一报表的后续页可放在同一批，页码、页大小与前页保持连续，所有原筛选原样保留。根据已返回的总数决定还需哪些页。若已明确类型，在单据子项传已核实的 `billtypeCode`，减小定位范围。
+- 每项有独立的 `pageNo`、`pageSize`，默认第 1 页、10 条；单项最多 100 条。本版一批 pageSize 合计最多 1000。50 单取首屏用默认值，超项数或容量时分批。批返回的 `items[].index` 从 1 开始，`result` 为该项的原生查询结果。单头同号多条时保留候选，等待员工选择。
+- `PARTIAL` 时分别保留每项成功、无匹配、权限拒绝、未配置、失败和候选状态。有总数的分页按已取条数或页码与总数检查完整性；需要全量时，将确有下一页的项合并续查。已成功的页不重复请求，拒绝访问的项停止。只有成功且覆盖完整时才报完整合计。
+- 旧项目未声明 batch 时使用其支持的单次／区间查询，并说明大量逐单展开的限制；不向旧入口反复尝试 BATCH。切换项目、账号或连接版本后重新核实能力。
+
 ## 查仓储单据
 
 查单据时传 `pageId: "BILLS"`。类型不明确时用 `CATALOG` 查当前账号可见的单据类型。有名称线索时优先按关键词筛选。结果有 `pagination.hasMore` 时按需继续翻页。后续查询把目录里的 `billTypeCode` 填入 `filters.billtypeCode`，完整单号保持原样。
