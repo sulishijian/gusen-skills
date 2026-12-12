@@ -1,12 +1,14 @@
-# GME 客户提单识图做单
+# 客户提单识图做单
+
+仅在当前项目的工具或能力说明明确支持相应操作时调用。下列字段和批号映射取自 GME 客户提单实现，其他项目按本项目定义核实。缺少专用操作时保留已核对的草稿。
 
 ## 从图片到明细
 
 谷神 MCP 专用入口为 `wms.imageOrderEntry`。先检查当前连接是否列出该工具。必填参数 `request` 是 JSON 字符串，业务单据类型默认 `OFORECAST`。选择 SoMark 识图后，传 `request='{"operation":"submit","fileName":"提货单.jpg"}'`，图片 Base64 单独放在顶层 `file`。保存返回的 ticket，后续用 `query` 查询该 ticket；已有 OCR Markdown 时直接用 `parseRows` 并传 `markdown`。PDF 沿用下述 PDF 识别入口。
 
-用 `extract` 加 ticket 提取表头，`extractLines` 加 lines 提取连写品名（每行含 rowId 和 description，每批最多 10 行）。用 `resolve` 匹配档案。用 `matchStock` 传 stockType、warehouseCode、companyCode、lines 和草稿已有的 existingStockKeys；行内使用 name、spec、grade、origin、entryBatch、summaryBatch、quantity、weight 和 weightUnit。数量与重量保留十进制字符串。实际保存走本文末尾的预检与保存流程。
+用 `extract` 加 ticket 提取表头，`extractLines` 加 lines 提取连写品名（每行含 rowId 和 description，每批最多 10 行）。识别完成后，按原单展示单头、明细和待核项。仅识别时到此结束。
 
-优先复用当前任务已有 OCR 结果。可直接读取附件时先提取原文。使用已连接的 `wms.somark` 或 `wms.oxr` 时，按工具说明及本次数据外发授权选择服务，提交一次后按任务号轮询。成功后优先取 `documentRows.status = rows_parsed` 的 `rows`，对照 `result.outputs` 的原表格。结构化明细缺失时仍可根据原文生成草稿。图片识别、逐行解析和库存查询分别重试，保留已成功步骤及人工更正。
+优先复用当前任务已有 OCR 结果。可直接读取附件时先提取原文。使用已连接的 `wms.somark` 或 `wms.oxr` 时，按工具说明及本次数据外发授权选择服务，提交一次后按任务号轮询。成功后优先取 `documentRows.status = rows_parsed` 的 `rows`，对照 `result.outputs` 的原表格。结构化明细缺失时仍可根据原文生成草稿。按任务号复用成功的识别结果，保留人工更正。
 
 - 分别识别纸单号、货主、提货单位和仓库。同一公司在不同单据上的角色以原文为准。连写品名逐行拆出品名、材质、规格和产地，保留原描述供复核。
 - 数量、重量取同一原行对应列，保留十进制字符串和单位。遇到毛重、净重并列，让用户选列；同表同列同单位可以一次确认，逐行取各自的值。单位冲突、空值或手工改过的行单独核对。
@@ -14,11 +16,15 @@
 
 ## 从明细到库存
 
-**选货主。** 向 `wms.imageOrderEntry` 传 `{"operation":"searchOwners","keyword":"原单全称或关键字"}`。仓储在已审核且可选的货主中按全称、简称、编码和助记码做包含查询。先查原单全称，未命中时试原单中有辨识度的字号或客户给出的关键字。若仅有一个全称或编码完全相同的候选，可直接带入；其余命中即使只有一条，也展示给客户选择。
+本节可独立执行。输入为员工直接提供的业务数据，或已核对的识别草稿。客户提单的 `header` 可先包含 `paperNo`、`billDate`、`company` 和 `warehouse`，按需保留 `validUntil`、`sourceNo`、`acceptCompany`。`lines` 各行保留 `rowId`、`name` 和已知的 `spec`、`grade`、`origin`、`entryBatch` 或 `summaryBatch`。数量与重量分别传 `quantity`、`weight` 的十进制字符串，对应单位为 `quantityUnit`、`weightUnit`。缺少关键值时按行补充，保留批号前导零和原始单位。
+
+GME 使用已公开的 `wms.imageOrderEntry` 发送录单操作，工具参数为序列化一次的 `request` 字符串。手工录单直接从档案匹配或已核对数据的预检开始，录单调用只传业务参数，无需 `file`、`ticket` 或 OCR 任务号。档案确定后，用 `matchStock` 传 `stockType`、`warehouseCode`、`companyCode` 和 `lines`；草稿已有排除项时沿用 `existingStockKeys`。
+
+**选货主。** `searchOwners` 是同步查询。按 MCP 签名把业务对象序列化一次，工具实参示例为 `{"request":"{\"operation\":\"searchOwners\",\"keyword\":\"示例货主\"}"}`。仓储在已审核且可选的货主中按全称、简称、编码和助记码做包含查询。同一张单、同一员工和机构下，每个查询条件只发送一次，包括仍在等待回包的请求。先查原单全称。仅在明确返回 `none` 且原文有不同的、有辨识度的字号时，可自动用该字号补查一次。若仅有一个全称或编码完全相同的候选，可直接带入；其余命中即使只有一条，也展示给客户选择。
 
 - 对 `candidates` 按返回顺序编号，展示“货主1｜系统全称｜编码”，简称或助记码有助于区分时再列。保存本轮编号与完整编码的对应关系，保留前导零。若 `hasMore` 为真，说明还有结果，可补充关键字缩小范围。更换关键字后重新展示并编号。
 - 客户回复“货主2”时，从刚展示的列表取出该项编码，用 `{"operation":"searchOwners","ownerCode":"选中项完整编码"}` 复核。名称和编码仍一致时，将系统全称带入 `header.company`、编码带入 `companyCode`；在原单字段保留纸单写法。档案已变更时重新列出候选。选择货主本身只更新核对草稿。
-- `none` 或客户回复“都不是”时提示“请补充货主简称、关键字、编码或助记码”。`denied`、`unavailable` 分别说明权限或查询问题。相似行业名称、其他客商名录不能替代仓储货主候选。
+- 两次均为 `none`、无可用字号或客户回复“都不是”时，停止查询并提示“请补充货主简称、关键字、编码或助记码”。收到候选后使用已返回的结果，需选择时列出名称和编码，等待客户回复。`denied`、`unavailable`、超时或回包无法解析时交付当前草稿并说明原因。参数类型错误时，可改为签名要求的 JSON 字符串再调用一次；仍失败就报告错误。相似行业名称、其他客商名录不能替代仓储货主候选。
 
 **选仓库。** 用 `resolve` 核对仓库全称。未唯一匹配时用 `wms.personProfile` 的 `WAREHOUSES` 分页读取可见库点，按库点专名和所属单位筛选并独立编号。已确认的货主可沿用。
 
@@ -30,7 +36,7 @@
 
 ### 让员工按行选批次
 
-- 首次匹配时，为每条明细分配唯一、稳定的 `rowId`，并记录它对应的文件、页和原单行。按原顺序传整单明细，员工回复时沿用同一行号。多页有重号时同时显示页码。
+- 首次匹配时，为每条明细分配唯一、稳定的 `rowId`，并对应员工输入的明细序号；从附件提取时同时记录文件、页和原单行。按原顺序传整单明细，员工回复时沿用同一行号。多页有重号时同时显示页码。
 - `matched` 行保存 `stock.STOCK_KEY`。`multiple` 行读取 `candidates`，在该原单行下按返回顺序编号，显示原始入库批号、汇总批号，以及不同的规格、材质、产地、可供数量或重量和单位。相同字段放在行标题即可。批号相同或缺失时，显示完整库存标识以便区分。可供量已扣除本次匹配中前面已匹配行的用量。
 - 每次每行最多返回 5 条。若 `hasMore` 为真，说明还有候选；员工要看下一组时，只给该行传原样的 `afterStockKey = nextStockKey`，其余条件、全部行及顺序沿用，编号在该行接续。保留已展示编号与完整 `stockKey` 的对应关系；库存条件或草稿变化后重新展示受影响行。
 - 员工可以回复“第 3 行选 2，第 6 行选批号 0911”。只在对应行已展示的候选中解析：编号取当时展示的选项，批号或尾号须唯一对应。若还有未展示的候选，员工只报尾号时，请其指明已展示的选项编号或查全该行后核对。回复有歧义时只问该行，保留其他行已确认的选择。
@@ -38,7 +44,7 @@
 
 ## 预检与保存
 
-用户只要求看图做单时交付可核对草稿，列出总行数、已匹配行数及待处理行。用户要求在 GME 实际建单时，继续调用同一个仓储工具 `wms.imageOrderEntry`。下列对象均作为顶层 `request` 的 JSON 字符串发送。
+员工要求预检时，交付预检结果和待处理行后停止。用户要求实际建客户提单且连接明确公布下述预检、保存及复核操作时，使用仓储工具 `wms.imageOrderEntry`。下列对象均作为顶层 `request` 的 JSON 字符串发送。
 
 1. 用 `previewOrder` 预检。传 `stockType`、`companyCode`、`warehouseCode`、`header` 和 `lines`。单头包含已核对的 `paperNo`（纸质提单号）、`billDate`（yyyy-MM-dd）、`company` 和 `warehouse`（匹配的档案名称）。原单另有来源单号时传 `sourceNo`，有提货单位时传 `acceptCompany`。原单指定有效期时传 `validUntil`，省略时核对预检返回的仓储默认有效期。OCR 表头里的 `EXT_BILLCODE` 是识别候选，按原件标签区分提单号与来源单号。每行沿用库存匹配参数，`stockKey` 取已核对候选的 `stock.STOCK_KEY`，数量、重量传十进制字符串并带实际重量单位。数量大于零时传已核对的 `quantityUnit`，须与库存计数单位一致。
 2. 返回 `previewed` 时以返回的单头、明细作为保存内容，保留 `orderToken`。字段更正后重新预检。只有实际建单已获授权且待核对项已解决，才发送 `{"operation":"saveOrder","orderToken":"预检返回值"}`。旧版本返回无效操作时，交付草稿并说明当前仓储入口缺少预检或保存能力。
