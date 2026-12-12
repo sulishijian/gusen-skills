@@ -14,6 +14,20 @@
 
 日期注明 `dateBasis/dateField`，旧版可读行内 `DATE_BASIS`。`BILL_DATE` 为业务日期，`SYSTEM_DATE` 为系统日期，未给则注明。零张也核范围。按 `pagination.hasMore` 翻页，`PARTIAL` 按 `coverage` 只报已覆盖部分。
 
+## 批查单头
+
+支持 `BILLS` 的连接先查 `{"pageId":"BILLS","operation":"SCHEMA"}`。仅在回包顶层 `findMany.operation=FIND_MANY` 时优先批查。旧版未声明时用 `FIND`，或在类型与日期已确认时用 `LIST` 精确核号。拒绝或失败不换入口重试。
+
+按已知类型分组，未知类型单独一组并省略 `billtypeCode`。组内按首次出现顺序去重，保留所有原行映射、大小写和前导零。每批 1–100 个完整单号字符串，遵守更小的 `maxCodes`。
+
+```json
+{"pageId":"BILLS","operation":"FIND_MANY","filters":"{\"billCodes\":[\"0001\",\"Ab02\",\"ab02\"],\"billtypeCode\":\"示例类型编码\"}","pageNo":"1","pageSize":"100"}
+```
+
+整批共用全局分页，默认每页 100 条。保持筛选与页大小，按 `pagination.hasMore` 续页，核对累计条数与 `pagination.totalCount`。取齐且覆盖完整后才能判本范围未命中。`PARTIAL`、缺页、重复页或总数矛盾只报已见候选，其余待核。
+
+按 `items` 的 `BILL_CODE` 和 `BILL_TYPE_CODE` 精确回填原行，禁止按位置配对。跨页同号多条列候选待选。日期、仓库等附加条件另核。批查仅返回单头，物资行按选定单据查 `DETAIL`。
+
 ## 同号与明细
 
 保留完整单号、大小写和前导零。列表续查用原 `BILL_TYPE_CODE`、`BILL_CODE`。`FIND` 多条或 `DETAIL` 返回 `E_BILL_NOT_UNIQUE` 时列类型、机构和仓库待选。前者取 `items/pagination`，后者取 `candidates/candidatePagination`。候选续页用 `FIND`、原筛选与候选页大小。选定类型后 `DETAIL` 从第一页开始。同类型仍多条则无法唯一定位。
