@@ -1,0 +1,3 @@
+interface:
+  display_name: "仓储单据 OCR"
+  short_description: "从图片或 PDF 提取单头和逐行明细，核对数量与重量并交付识别草稿"

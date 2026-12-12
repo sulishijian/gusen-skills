@@ -1,33 +1,33 @@
 ---
 name: wms-pickup-stock-check
-description: 用客户提单图片、PDF、已识别文本或者已选系统单据的明细逐行核对 GME 库存、批次、数量和重量，支持候选翻页、按行选批与累计可供量复核。
+description: 将客户提单的图片、PDF、文本或系统明细与 GME 库存逐行核对，按行翻页选批并复核累计可供量。只交付核对结果，不建单、占库或发货。
 ---
 
 # 客户提单核库存
 
-使用员工当前连接的 `wms.imageOrderEntry`。各操作的内层对象序列化一次，放入顶层字符串参数 `request`；仅 submit 另有顶层 `file`。下文是内层字段。当前 GME 客户提单类型为 `OFORECAST`。其他项目按实际工具能力处理。
+使用当前项目的 `wms.imageOrderEntry`，只调用连接明确支持的操作。GME 客户提单类型为 `OFORECAST`。下文各操作的内层对象序列化一次作为顶层字符串 `request`，仅图片提交另有顶层 `file`。其他项目核实本项目约定。
 
-## 取得同一张提单的原始行
+## 整理提单
 
-- 已有 Markdown、员工贴出的明细或本轮 OCR 结果，直接复用。Markdown 传 `{ "operation": "parseRows", "markdown": "原文" }`。已有系统完整单号时先用 wms-report-query 取该客户提单的物资行，保留系统明细标识。已有单据可能占用库存；库存核对结果描述当前可供口径，已提或未提数量另查执行记录。
-- 图片可直接读清时按原件逐行提取。需要云识别时，仅处理员工允许发给 SoMark 的本次附件。JPG、PNG、WebP 不超过 5 MB 可用 submit，内层传 operation 和 fileName，顶层 file 传原始 Base64。上传返回 ticket 后，只用 query 加同一 ticket 轮询，成功取 documentRows.rows 和 markdown；需要表头时用 extract 加同一 ticket。不确定提交是否受理时保留现场，有 ticket 继续查询。
-- PDF 先取已有文本；扫描 PDF 或其他受支持的图片可按包内 wms-oxr 的限制和外发条件识别，成功取 Markdown 再 parseRows。手工校正和已解析行随重试保留。
-- 每行固定一个顺序 rowId，用数字字符串，从 "1" 开始，另记原页、原行和原文。连写描述可用 extractLines，每批最多 10 个带 rowId、description 的对象，按 rowId 合回。核对原表的品名、规格、材质、产地、数量、重量和各自单位。数量与重量使用十进制字符串；保留批号前导零。重量缺失、毛净重待选、跨行总量或单位冲突时标待核对。合同号、卷号、入库批号如含义不同须分别保留。
+- 有完整系统单号时，用包内 `wms-report-query` 定位客户提单并取齐物资行，保留系统明细标识。查单类型取自可见目录或候选的单据类型编码，不能套用识图工具的 `OFORECAST`。同号未选定、明细未取齐时说明缺口。已有提单可能已占库，已提或未提量另查执行记录。
+- 直接使用员工提供的明细和已校正的行。只有附件、OCR 文本或连写品名需要解析时，按[原单解析](references/attachments.md)处理。
+- 每张单按原顺序分配唯一的数字字符串 `rowId`，从 `"1"` 开始。保留页码、原行和原文，补录、翻页和选批时行号不变。分开数量与重量、合同号与卷号、原始入库批号与汇总批号，保留前导零。缺值、毛净重未选、跨行合计或单位冲突的行单列待核。
 
-## 确认匹配范围
+## 确认货主、仓库和发货方式
 
-用 resolve 的内层字段 company、warehouse 匹配货主和仓库，按 companyStatus、warehouseStatus 以及返回的档案全称和编码核对。票面明确的货主与提货单位分别保留。只写了提货单位时请员工指定库存货主。多个或模糊候选让员工选；可用当前项目支持的 searchOwners 按 keyword 查货主、按 ownerCode 复核选择。仓库需要更多候选时可用当前连接的 wms.personProfile（WAREHOUSES）按页查可见库点。编码使用系统原值。
+1. 用 `resolve` 的 `company`、`warehouse` 查档案，分别核实 `companyStatus`、`warehouseStatus` 及系统全称和编码。只有提货单位时，请员工指定库存货主。
+2. 若未唯一匹配，保留已确认的一方。支持 `searchOwners` 时用 `keyword` 查货主，选定后单独用 `ownerCode` 复核。仓库可用 `wms.personProfile` 的 `WAREHOUSES` 模式分页查可见库点。模糊或多个候选分开编号，请员工选定，保留完整编码。
+3. `stockType` 取本项目已启用且原单明确或员工选定的类别。GME 传 `明细发货` 或 `现货发货` 查现货，传 `汇总发货` 查汇总库存。纸单“批次号”用 `entryBatch` 对应原始入库批号，“汇总批号”用 `summaryBatch`。含义不明时先核实原列。
 
-按单上明确的方式或员工选定且项目启用的业务类别使用 stockType。明细发货、现货发货查现货，汇总发货查汇总库存。业务类别不明时只问缺的条件。纸单“批次号”在 GME 提单按原始入库批号 entryBatch 匹配，明确的“汇总批号”走 summaryBatch。其他批次或卷号标签按实际定义核实。
+## 匹配并按行选批
 
-## 整单匹配与选批
+用 `operation=matchStock` 传 `stockType`、`companyCode`、`warehouseCode`、`lines`。仅在草稿明确排除已有库存时传 `existingStockKeys`。行内传 `rowId`、`name`、`spec`、`quantity`、`weight`、`weightUnit`，按原单补 `quantityUnit`、`grade`、`origin`、`entryBatch`、`summaryBatch`。数量和重量传十进制字符串，重量须大于零。按原顺序提交信息齐全的行，单次最多 50 行。超过时分组初查，同一库存跨组累计复核前不下整单结论。
 
-内层用 `operation=matchStock`，传 stockType、companyCode、warehouseCode、lines；已有草稿明确排除的库存键才传 existingStockKeys。每行传 rowId、name、spec、quantity、weight、weightUnit，按原单补 quantityUnit、grade、origin、entryBatch、summaryBatch。GME 当前要求数值形式的数量及大于零的重量；缺失就保留待核，单独完成信息齐全的行。当前单次上限 50 行；超过时分组仅作初查，同一库存跨组累计可供量需整单复核后才给结论。
+顶层 `stock_matched` 仅表示查询完成。将 `rows` 按 `rowId` 对回原单，缺行、重号和未匹配行保留待核。
 
-读取返回的 rows，逐行看 status。顶层 stock_matched 只说明此次查询完成。
+- **matched** 记录 `stock.STOCK_KEY`，核对计数单位、重量单位、卷号和员工指定条件。只有取得可比系统字段才能确认。多行使用同一库存时，将累计需求分别与 `stock.GOODS_SUPPLYNUM`（可供数）、`stock.GOODS_SUPPLYWEIGHT`（可供重量）核对，避免重复相加库存原值。
+- **multiple** 将该行 `candidates` 独立编号，列批号、可供量、单位等差异，保留编号对应的完整 `stockKey`。候选可供量已扣前面匹配行的用量。若 `hasMore` 为真，下一页只给该行传 `afterStockKey=nextStockKey`，保留原条件、全部行与顺序，编号接续。游标缺失或不前进时停止翻页。
+- **选定后** 可直接用该行已展示的编号选中候选。只报尾号且有歧义或未展示项时请指定编号。移除分页条件，给对应行填完整 `stockKey`，带所有可匹配行按原顺序重查，复核累计需求。选择失效或余量不足时，指出原行，清掉失效选择后重列候选。更换货主、仓库或物资条件后重查受影响行及共用库存的行。
+- **其他状态** 区分单位缺失或不符、单行余量不足、累计不足、无符合项、权限不足及查询失败。缺少专用入口时可按 `wms-stock-query` 提供可见库存线索，保留选批待核状态。
 
-- matched：记录 stock.STOCK_KEY，核对所有员工指定的条件、计数单位及卷号等关键标识。接口未覆盖的条件只有取得可比的系统字段后才能确认；列明可供数量或重量及其单位。
-- multiple：每行独立编号候选，列实际批号和可供量等区别。hasMore 为真时，对该行传 afterStockKey=nextStockKey，保留原查询条件和全部行顺序，编号接续。员工选中后取已展示候选的完整 stockKey，移除分页条件，带所有可匹配行按原顺序再次 matchStock，核对重复用到同一库存的累计需求。若失效或不足，重列该行。
-- 其他行状态按返回原因逐行处理。没有候选只表示在所查货主、仓库、物资属性和可供条件下无符合项。权限不足、单位缺失和余量不足分别说明。没有专用匹配入口时仍可按 wms-stock-query 列可见库存线索，未能核实选货和可供量的行保留待核对。
-
-答复先列原单号、货主、仓库，再按原顺序列“原单行｜品名规格及批号｜需求及单位｜系统候选或批次｜核对结果”。报出已核对行数与待核行数，只问影响待核行的字段。此次核对结束于查询结果，不触发建单、占库或发货。
+先列原单号、货主、仓库，按原顺序列「原单行｜品名规格及批号｜需求及单位｜系统候选或批次｜核对结果」。注明已核行数、待核行数和待补字段。流程到此结束。
