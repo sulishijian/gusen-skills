@@ -1,31 +1,20 @@
 ---
 name: wms-person-profile
-description: 查询谷神仓储当前登录员工本人的岗位、部门、可见库点，或近 30 个自然日内本人作为业务员经办的指定类型单据。适用于“我的仓储画像”“我能看到哪些仓库”“这周我经办了几张提单”。
+description: 查谷神仓储当前员工本人的岗位、部门、可见仓库或近 30 个自然日作为业务员经办的单据。
 ---
 
-# 仓储人物画像
+# 本人画像
 
-使用员工选定项目的只读工具 `wms.personProfile`。登录会话确定身份，无需工号。该入口仅查本人。“我经办的”按单头业务员筛选，区别于当前账号能查到的全部单据。切换项目、机构或账号后重新查询。
+`wms.personProfile` 只读，按所选项目当前会话确定身份，不传他人工号。换项目、账号或机构重查。组合问题分开请求，分别说明成功项与缺口。
 
-## 选择查询范围
+| 所问范围 | 顶层参数与输出 |
+|---|---|
+| 岗位、部门 | `{}` 取 `employee` 的 `name/post/orgName/deptName`，只报所问项，空值标未提供 |
+| 可见库点 | `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}` 读 `WAREHOUSE_NAME/WAREHOUSE_CODE`，可见不授予操作权限 |
+| 本人经办 | `{"mode":"ACTIVITY","billType":"客户提单","pageSize":"1"}` 按单头业务员查，整个窗口张数读 `pagination.totalCount`。明细或短区间每页最多 100，读 `items` 中 `BILL_CODE/BILL_DATE` |
 
-按所问内容传顶层参数。组合请求分别查询，分别交付成功结果和未完成项。
+每次一种类型。名称、编码或关键词均可。泛问先补类型，避免误用默认客户提单。`AMBIGUOUS_TYPE` 列 `candidates` 名称和编码，选定后用 `billTypeCode` 传 `billType`。`TYPE_NOT_VISIBLE` 当前不可见，`TYPE_UNSUPPORTED` 缺经办所需字段。
 
-| 问法 | 入参示例 | 读取结果 |
-|---|---|---|
-| 我的画像、岗位或部门 | `{}` | 取 `employee` 的 `name`、`post`、`orgName`、`deptName`。只列所问字段，空值标明系统未提供。 |
-| 我能看到哪些仓库 | `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"20"}` | 取 `items` 的 `WAREHOUSE_NAME` 和 `WAREHOUSE_CODE`。库点可见性只说明数据查看范围，操作权限另核。 |
-| 近 30 天我经办了几张出库实提单 | `{"mode":"ACTIVITY","billType":"出库实提","pageSize":"1"}` | 取 `pagination.totalCount`，注明实际类型及起止日期。 |
-| 列出我经办的客户提单 | `{"mode":"ACTIVITY","billType":"客户提单","pageNo":"1","pageSize":"20"}` | 取 `items` 的 `BILL_CODE` 和 `BILL_DATE`，保留原单号。 |
+核 `context.billTypeName/startDate/endDate`，含今天近 30 日。短区间取齐后按业务日含首尾筛选。超窗只报交集与未覆盖日期。`pageNo/pageSize` 用正整数字符串，默认 1、20。全量按原条件续页，重复、提前空页、总数变化或失败停止并报覆盖，完整成功才报零。
 
-## 经办统计
-
-- 每次 `ACTIVITY` 查一种类型。支持名称、编码或关键词，唯一命中时沿用结果。用户泛问且上下文无类型时先问类型，避免工具默认只查客户提单。多个明确类型分别查。
-- 按业务日期覆盖含今天的近 30 个自然日，以返回的 `context.billTypeName`、`startDate`、`endDate` 核实范围。只查整个窗口的张数时可直接读总数。较短区间需取齐相关页，再按 `BILL_DATE` 含首尾筛选并计数。超出窗口时注明未覆盖的日期，仅报告可核实的交集。
-- `AMBIGUOUS_TYPE` 时列出 `candidates` 中的名称，员工选定后把对应 `billTypeCode` 作为 `billType` 重查。`TYPE_NOT_VISIBLE` 表示当前账号未找到可见的匹配类型，`TYPE_UNSUPPORTED` 表示缺少查询本人经办所需的字段。
-
-## 分页与异常
-
-仓库和经办明细的 `pageNo`、`pageSize` 均为字符串，默认第 1 页、每页 20 条，上限 100 条。查全部时保留原条件逐页取齐。部分展示注明已列条数与总数。中途失败、重复返回同一页或提前空页时停止，说明已覆盖范围。仅在查询成功且所问范围已核实为零时答“没有记录”。
-
-通过客户端发现谷神仓储 MCP（通常为 `guthon-develop`）。未配置或关闭时提示添加或启用。已连接但工具缺失时重新发现一次，仍缺少则提示检查连接与工具配置。明确需要登录、登录过期或 `AUTH_REQUIRED` 时请员工登录后继续原查询。`PERMISSION_DENIED`、网络或其他失败按实际原因说明。
+谷神仓储 MCP 已连接但缺工具时重新发现一次。按实际提示配置、启用或核权限。`AUTH_REQUIRED` 或登录过期请在客户端登录后继续，`PERMISSION_DENIED` 或网络异常如实说明。
