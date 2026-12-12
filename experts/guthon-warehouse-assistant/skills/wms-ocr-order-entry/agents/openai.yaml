@@ -1,0 +1,3 @@
+interface:
+  display_name: "仓储做单"
+  short_description: "用手工明细或已核对的草稿做单，按需选批、预检、授权保存和回查"

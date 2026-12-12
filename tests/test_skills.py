@@ -91,13 +91,16 @@ class SkillTests(unittest.TestCase):
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertTrue((EXPERT / manifest["avatar"]).is_file())
+        self.assertEqual(manifest["defaultInitPrompt"], manifest["quickPrompts"][0])
         self.assertCountEqual([EXPERT / p for p in manifest["skills"]], BUNDLED)
         agent = metadata(EXPERT / manifest["agents"][0])
         self.assertEqual(agent["name"], manifest["agentName"])
         self.assertCountEqual(agent["skills"], [p.name for p in BUNDLED])
 
     def test_bundled_copies_match_sources(self):
-        for name in ("wms-oxr", "wms-report-query"):
+        public = {"wms-oxr", "wms-report-query", "wms-ocr-order-entry", "wms-document-ocr",
+                  "wms-somark", "wms-person-profile", "wms-inbound-checklist"}
+        for name in public | {s.name for s in BUNDLED if (ROOT / "skills/wms" / s.name).is_dir()}:
             with self.subTest(skill=name):
                 source = ROOT / "skills/wms" / name
                 bundled = EXPERT / "skills" / name

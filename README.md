@@ -14,7 +14,7 @@
 | 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
 | 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
 
-[WorkBuddy 谷神仓储业务助手](experts/guthon-warehouse-assistant/README.md) 作为完整专家包安装，提供库存查询、报表与单据查询、客户提单逐行核库存。核对结束后不写入业务系统。
+[WorkBuddy 谷小仓](experts/guthon-warehouse-assistant/README.md) 整包安装，内含 7 个公共 Skill 和 5 个专家专用 Skill。可以查库存、批量查单、逐行核提单、按卷追单、统计业务、识别原件和准备录单。仅核对时不写入。保存须另有当前单据的授权、权限和预检结果。
 
 ## 从「仓储识图做单」升级
 
@@ -28,7 +28,7 @@ GME 的提单识别使用 `wms.documentOcr`，档案匹配、库存选批和做�
 
 ## 维护和验证
 
-按[维护规则](AGENTS.md)在 `skills/<系统简称>/<技能名>/` 中修改技能。变更 `wms-report-query` 或 `wms-oxr` 时，同步专家包内的运行文件。安装和部署与技能库提交分开执行。
+按[维护规则](AGENTS.md)在 `skills/<系统简称>/<技能名>/` 中修改公共技能。同名技能同步到专家包，测试逐文件比对。专家专用技能维护在专家目录。安装和部署与技能库提交分开执行。
 
 在仓库根目录用 Python 3 和 PyYAML 运行离线检查。安装 Pillow 后还会执行图片转码与多帧保护测试。
 

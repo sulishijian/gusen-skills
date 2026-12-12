@@ -1,7 +1,7 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "1.0.0",
-  "description": "Employee assistant for stock inquiries, warehouse bill lookup and customer pickup order reconciliation using Guthon WMS MCP.",
+  "version": "2.2.0",
+  "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
   },
@@ -11,28 +11,36 @@
   "skills": [
     "./skills/wms-stock-query",
     "./skills/wms-report-query",
+    "./skills/wms-batch-query",
     "./skills/wms-pickup-stock-check",
-    "./skills/wms-oxr"
+    "./skills/wms-business-review",
+    "./skills/wms-inbound-checklist",
+    "./skills/wms-person-profile",
+    "./skills/wms-warehouse-stats",
+    "./skills/wms-document-ocr",
+    "./skills/wms-ocr-order-entry",
+    "./skills/wms-oxr",
+    "./skills/wms-somark"
   ],
   "expertType": "agent",
   "agentName": "guthon-warehouse-assistant",
   "displayName": {
-    "zh": "谷神仓储业务助手",
-    "en": "Guthon Warehouse Assistant"
+    "zh": "谷小仓",
+    "en": "Gu Xiaocang"
   },
   "profession": {
-    "zh": "仓储查询与客户提单核对",
-    "en": "Warehouse Inquiry and Pickup Order Review"
+    "zh": "大宗商品仓储业务专家",
+    "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "查库存、查业务单据，按客户提单逐行核对库存批次和可供量。",
-    "en": "Query stock and bills and reconcile pickup lines with available stock."
+    "zh": "批量查单，按原顺序标出同号和待核项。还能查库存、逐行核对提单、追踪钢卷、识别原单、整理录单草稿和统计仓库业务趋势。",
+    "en": "Check stock and bills, trace coils, reconcile pickups, extract documents, prepare orders and chart warehouse activity."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
   "defaultInitPrompt": {
-    "zh": "查一下本月的客户提单有几张",
-    "en": "Count customer pickup orders this month."
+    "zh": "帮我查一下当前可见的库存汇总",
+    "en": "Summarize current visible stock."
   },
   "plugin": "guthon-warehouse-assistant",
   "tags": [
@@ -55,8 +63,8 @@
       "en": "Summarize current visible stock."
     },
     {
-      "zh": "查一下本周的出库实提单有几张",
-      "en": "Count actual outbound bills this week."
+      "zh": "统计这个仓库近三个月各类业务单据的张数，按周画趋势图",
+      "en": "Count bills by type for this warehouse over the last three months and chart the weekly trend."
     },
     {
       "zh": "帮我把这张客户提单逐行核对库存，有多个批次的标出来",
