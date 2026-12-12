@@ -1,36 +1,29 @@
 # 谷神技能库
 
-用于集中存放和维护 Codex 技能，按业务系统组织。
+按业务系统维护可独立安装的 Codex 技能和 WorkBuddy 专家包。安装单个技能时保留整个技能目录，包含引用资料和脚本。
 
-新增或修改技能前，请查看[维护规则](AGENTS.md)。
+## 选用技能
 
-## 目录结构
+| 业务需求 | 技能 | 使用范围 |
+|---|---|---|
+| 按单号找单、查报表、按日期统计单据 | [仓储报表与单据查询](skills/wms/wms-report-query/SKILL.md) | 当前项目和账号可查的报表、单头、物资行 |
+| 查自己的岗位、库点或最近经办的单据 | [仓储人物画像](skills/wms/wms-person-profile/SKILL.md) | 仅本人，经办记录覆盖近 30 个自然日 |
+| 把单据图片整理成草稿，或用已核对的数据录单 | [仓储识图做单](skills/wms/wms-ocr-order-entry/SKILL.md) | 识图先核稿，录单按连接能力和本次授权执行 |
+| 只提取文档内容或续查识别任务 | [OXR 免费版](skills/wms/wms-oxr/SKILL.md) · [SoMark 正式版](skills/wms/wms-somark/SKILL.md) | 文件会发往 SoMark。免费版仅限非敏感文件，正式版使用账户额度。任务号沿用原入口 |
+| 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
+| 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
 
-```text
-skills/
-├── wms/                       # 仓储管理系统
-│   └── example-skill/
-│       ├── SKILL.md
-│       ├── scripts/
-│       ├── references/
-│       └── assets/
-└── tms/                       # 运输管理系统
-```
+[WorkBuddy 谷神仓储业务助手](experts/guthon-warehouse-assistant/README.md) 作为完整专家包安装，提供库存查询、报表与单据查询、客户提单逐行核库存。核对结束后不写入业务系统。
 
-## 收录技能
+## 维护和验证
 
-把每个技能放在 `skills/<系统名>/<技能名>/` 下。新增系统时，在 `skills/` 下创建以小写系统简称命名的目录。
+按[维护规则](AGENTS.md)在 `skills/<系统简称>/<技能名>/` 中修改技能。变更 `wms-report-query` 或 `wms-oxr` 时，同步专家包内的运行文件。安装和部署与技能库提交分开执行。
 
-每个技能目录包含 `SKILL.md`，在文件顶部的 YAML 元数据中填写 `name` 和 `description`。按需添加 `scripts/`、`references/` 和 `assets/`。
-
-## 同步到 GitHub
-
-新增或更新技能后，在维护分支提交对应目录，推送分支并通过 PR 合并。
+在仓库根目录用 Python 3 和 PyYAML 运行离线检查。安装 Pillow 后还会执行图片转码与多帧保护测试。
 
 ```sh
-git add skills/wms/example-skill
-git commit -m "Add WMS example skill"
-git push -u origin HEAD
+python -m unittest discover -s tests -v
+git diff --check
 ```
 
-提交前检查技能文件，避免将令牌、密码或个人配置写入仓库。
+检查技能元数据、引用、请求样例、专家注册与副本一致性，以及附件参数脚本。测试使用构造数据，不连接仓储系统或上传文件。推送维护分支后通过 PR 提交，注明变更范围、业务依据和验证结果。
