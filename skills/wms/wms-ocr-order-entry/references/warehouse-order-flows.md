@@ -18,7 +18,9 @@
 
 ### GME
 
-检查连接是否公布 `wms.imageOrderEntry` 的 `orderSchema`。有此能力时先按业务环节查询。例如将 `{"operation":"orderSchema","billType":"BT1020"}` 序列化一次放入顶层字符串 `request`。下表为 GME 类型，其他项目按当前连接核实。
+录单使用 `wms.orderEntry`。只有旧项目未提供该工具时才选 `wms.imageOrderEntry` 明确支持的录单操作。按原项目、账号、机构和入口完成预检、保存与回查。失败、超时或权限不足时不切换入口重试。
+
+仅传顶层字符串 `request`，值为业务对象序列化一次的 JSON。入口支持 `orderSchema` 时先按业务环节查配置，例如 `{"request":"{\"operation\":\"orderSchema\",\"billType\":\"BT1020\"}"}`。下表为 GME 类型，其他项目按当前连接核实。
 
 | 目标 | 查配置用的 `billType` | 映射依据 |
 |---|---|---|
@@ -28,6 +30,7 @@
 | 正式过户 | `BT1034` | `COMPANY_CODE` 为转出货主，`TRANSFER_COMPANY` 为转入货主。核实原仓库存批次和本次转移量 |
 
 - `schema_ready` 时按 `headerFields`、`lineFields` 映射。`previewOrder`、`saveOrder` 分别为 true 才能执行对应步骤。后续操作的 `billType` 取 `operationBillType`。目前仅客户提单提供这两步，其他三类交付核对草稿。
+- 客户提单可按需用 `checkOrderPermission` 核实新增权限。`allowed` 只代表权限检查通过，仍需核对可用操作、整单预检结果与员工授权。
 - `unsupported_type`、`schema_unavailable`、`denied` 分别说明类型未接入、配置不可用或权限不足。停在草稿，不用其他类型代办。
 - 旧版缺少或无法识别 `orderSchema` 时，仅客户提单可沿用当前连接明确支持的专用操作。只公布识图、档案或选货时就停在对应结果。不得从工具名称、查单权限或选货成功推断可写。
 

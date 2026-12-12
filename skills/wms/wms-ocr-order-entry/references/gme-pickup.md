@@ -1,6 +1,6 @@
 # GME 客户提单录单
 
-从员工直接提供的明细或已核对的草稿开始。按[当前项目公布的能力](warehouse-order-flows.md#gme)选用 `wms.imageOrderEntry` 的操作。下文对象均序列化一次放进顶层字符串 `request`，录单无需 `file`、`ticket` 或 OCR 任务号。查配置用 `BT1022`，录单时 `billType` 用配置返回的 `operationBillType`，现有客户提单为 `OFORECAST`。
+从员工直接提供的明细或已核对的草稿开始。按[当前项目公布的能力](warehouse-order-flows.md#gme)选用 `wms.orderEntry` 或旧项目的兼容入口。下文对象均序列化一次放进顶层字符串 `request`，不传 `file`、`ticket` 或 OCR 任务号。查配置用 `BT1022`，录单时 `billType` 用配置返回的 `operationBillType`，现有客户提单为 `OFORECAST`。
 
 ## 从明细到库存
 
@@ -51,7 +51,7 @@
 1. 整单 1–50 行核对完成后用 `previewOrder`，传 `stockType`、`companyCode`、`warehouseCode`、`header`、`lines`。超限保留完整草稿，避免擅自拆单。每行沿用匹配参数和已核对 `stockKey`，带实际重量单位。数量大于零时，计数单位须与库存一致。
 2. `header` 包含 `paperNo`（纸质提单号）、`billDate`、`company`、`warehouse`。另有来源单号传 `sourceNo`，有提货单位传 `acceptCompany`。OCR 的 `EXT_BILLCODE` 仅是候选，按原标签区分提单号和来源单号。指定有效期时传 `validUntil`，否则核对系统预检默认值。日期均为 `yyyy-MM-dd`。
 3. 仅 `previewed` 表示预检通过，以 `main` 和 `details` 核对保存内容，保留对应 `orderToken`。只要求预检时交付后停止。字段或选批变化后重新预检。保存、复核操作均受支持且本单明确获授权时才用 `saveOrder` 加本次 `orderToken`。同一句明确「选这个并保存」的授权可沿用到该选择。
-4. 保存超时、断连或 `save_unknown` 时，用 `orderStatus` 加原 `orderToken` 回查。仍不明或回查受限时保留原令牌，标「保存结果待核实」，不重发保存、不换令牌重建。旧版不支持操作时，保留草稿并说明当前能力。
+4. 保存超时、断连或 `save_unknown` 时，只在原项目、账号、机构和原录单入口用 `orderStatus` 加原 `orderToken` 回查。仍不明或回查受限时保留原令牌，标「保存结果待核实」，不重发保存、不换工具或令牌重建。旧版不支持操作时，保留草稿并说明当前能力。
 
 | 回包 | 处理 |
 |---|---|

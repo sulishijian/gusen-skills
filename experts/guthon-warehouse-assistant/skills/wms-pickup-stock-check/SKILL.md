@@ -5,7 +5,7 @@ description: 将客户提单的图片、PDF、文本或系统明细与 GME 库�
 
 # 客户提单核库存
 
-使用当前项目的 `wms.imageOrderEntry`，只调用连接明确支持的操作。GME 客户提单类型为 `OFORECAST`。下文各操作的内层对象序列化一次作为顶层字符串 `request`，仅图片提交另有顶层 `file`。其他项目核实本项目约定。
+GME 客户提单的类型为 `OFORECAST`。使用 `wms.orderEntry` 核对档案和库存，仅调用 `resolve`、`searchOwners`、`matchStock`。内层对象序列化一次作为顶层字符串 `request`，不传附件和识别任务号。仅在旧项目缺少该工具时使用 `wms.imageOrderEntry` 明确支持的相应操作。权限不足或调用失败时不改用旧入口。其他项目核实本项目约定。
 
 ## 整理提单
 

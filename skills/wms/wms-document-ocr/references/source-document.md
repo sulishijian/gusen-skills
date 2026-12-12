@@ -22,11 +22,19 @@
 
 ## 必要时调用文档工具
 
-只用当前连接支持且员工允许本次外发的服务。以下入口都会将提交文件发给 SoMark。提交一次，记录原工具和返回标识，在同一上下文用原工具续查。提交超时、断连或受理不明时不自动重传或改投其他入口。任务失败或过期时说明原因，保留已有结果。
+GME 客户提单识别优先使用 `wms.documentOcr`。仅在旧项目未提供该入口时，使用 `wms.imageOrderEntry` 明确支持的识别操作。将操作对象序列化一次放入顶层字符串 `request`，仅 `submit` 另传顶层 `file`。识别阶段不调用 `wms.orderEntry`。
+
+下表的文件提交都会发往 SoMark，只用员工允许本次外发的服务。单次提交后，按原项目、账号、机构和工具续查原标识。超时、断连、拒绝访问或受理不明时不换入口重试。任务失败或过期时说明原因，保留已有结果。
 
 | 入口 | 提交 | 续查与取值 |
 |---|---|---|
-| GME 客户提单 `wms.imageOrderEntry` | 仅 JPG、PNG、WebP，最多 5 MB。业务对象 `{"operation":"submit","fileName":"提货单.jpg"}` 序列化一次放入字符串 `request`，原始 Base64 单独放顶层 `file`，类型默认 `OFORECAST` | `query` 加原 `ticket`。成功后取 `markdown`，优先对照 `documentRows.status = rows_parsed` 的 `rows`。需表头时用 `extract` 加同一 `ticket` |
+| GME 客户提单 `wms.documentOcr` | 仅 JPG、PNG、WebP，最多 5 MB。内层对象 `{"operation":"submit","fileName":"提货单.jpg"}`，`file` 传原始 Base64，类型默认 `OFORECAST` | `query` 加原 `ticket`。成功后取 `markdown`，优先对照 `documentRows.status = rows_parsed` 的 `rows`。需表头时用 `extract` 加同一 `ticket` |
 | `wms.somark` 或 `wms.oxr` | PDF 或受支持的图片，单文件最多 10 MB。传顶层 `file` 原始 Base64 和 `fileName`。正式版消耗额度，OXR 免费版仅限非敏感文件且最多 20 页 | 每隔 3–5 秒仅传原 `taskId`。成功优先对照 `documentRows.status = rows_parsed` 的 `rows` 和 `result.outputs` 中的 Markdown。核实分页 JSON 的起始页码后从第 1 页展示 |
 
-遵循工具的轮询间隔。约一分钟仍在处理时报告进度，保留原任务标识供续查。已有提单 Markdown 可直接用 `wms.imageOrderEntry` 的 `parseRows` 传 `markdown`。连写品名可用 `extractLines` 传 `lines`，每批最多 10 行，每行含批内唯一 `rowId`（1 至 99 的数字字符串）和 `description`，按与原行的对应关系合回品名、材质、规格、产地。两者均只传序列化的 `request`。明细解析失败时按原文整理，识别候选逐行对照原表。
+遵循工具的轮询间隔。约一分钟仍在处理时报告进度，保留原任务标识供续查。
+
+已有提单文本时，按需在提单识别入口调用以下操作，无需上传附件。解析失败时按原文整理，识别候选逐行对照原表。
+
+- `parseRows` 传 `markdown` 解析明细。每次最多 50 行明细，超出时按原表分段并保留表头和原行号。
+- `extractTextIn` 传 `source` 提取表头候选，原文最多 3500 字符。
+- `extractLines` 传 `lines` 拆分连写品名。每批最多 10 行，每行含批内唯一 `rowId`（1 至 99 的数字字符串）和 `description`（最多 240 字符），按原行合回品名、材质、规格、产地。
