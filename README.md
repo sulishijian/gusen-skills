@@ -8,12 +8,21 @@
 |---|---|---|
 | 按单号找单、查报表、按日期统计单据 | [仓储报表与单据查询](skills/wms/wms-report-query/SKILL.md) | 当前项目和账号可查的报表、单头、物资行 |
 | 查自己的岗位、库点或最近经办的单据 | [仓储人物画像](skills/wms/wms-person-profile/SKILL.md) | 仅本人，经办记录覆盖近 30 个自然日 |
-| 把单据图片整理成草稿，或用已核对的数据录单 | [仓储识图做单](skills/wms/wms-ocr-order-entry/SKILL.md) | 识图先核稿，录单按连接能力和本次授权执行 |
-| 只提取文档内容或续查识别任务 | [OXR 免费版](skills/wms/wms-oxr/SKILL.md) · [SoMark 正式版](skills/wms/wms-somark/SKILL.md) | 文件会发往 SoMark。免费版仅限非敏感文件，正式版使用账户额度。任务号沿用原入口 |
+| 识别仓储原单、核对明细、纠正误读 | [仓储单据 OCR](skills/wms/wms-document-ocr/SKILL.md) | 从图片、PDF 或已有文本生成识别草稿，保留行号、单位与原件位置 |
+| 根据手工明细、核对表或已核对草稿录单 | [仓储做单](skills/wms/wms-ocr-order-entry/SKILL.md) | 无需原图。按业务需要匹配档案、选批、预检，获授权后按系统能力保存与回查 |
+| 直接调用指定解析服务、取 Markdown 或续查任务 | [OXR 免费版](skills/wms/wms-oxr/SKILL.md) · [SoMark 正式版](skills/wms/wms-somark/SKILL.md) | 文件会发往 SoMark。免费版仅限非敏感文件，正式版使用账户额度。任务号沿用原入口 |
 | 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
 | 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
 
 [WorkBuddy 谷神仓储业务助手](experts/guthon-warehouse-assistant/README.md) 作为完整专家包安装，提供库存查询、报表与单据查询、客户提单逐行核库存。核对结束后不写入业务系统。
+
+## 从「仓储识图做单」升级
+
+原安装目录 `wms-ocr-order-entry` 更新后显示为「仓储做单」。需要识图的用户另装 `wms-document-ocr`。两项可单独使用。
+
+- 只识图时，用 `$wms-document-ocr` 整理原单并核对数量、重量。草稿可以复制到另一会话。
+- 直接做单时，用 `$wms-ocr-order-entry` 并附手工明细或已核对的数据。
+- 两项都安装时，可直接说“按这张图做一张客户提单”。先核对识别草稿，再沿用员工更正后的单头和原行明细。确认识别内容本身不授权保存。
 
 ## 维护和验证
 

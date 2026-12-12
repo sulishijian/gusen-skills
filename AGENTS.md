@@ -4,7 +4,7 @@
 
 - 按业务系统存放技能，目录格式为 `skills/<系统简称>/<技能名>/`。每个技能在根目录用 `SKILL.md` 定义 `name` 和 `description`。
 - 技能目录名与 `SKILL.md` 的 `name` 保持一致，使用小写英文字母、数字和连字符，最多 64 个字符。已发布技能的名称、目录和业务系统归属需要保持稳定。确需更名、迁移或删除时，在 PR 中说明对现有安装和更新路径的影响及迁移方案，由维护者审核后合并。
-- 技能卡片的中文标题写入 `agents/openai.yaml` 的 `interface.display_name`。例如 `wms-ocr-order-entry` 的显示名是「仓储 OCR 做单」。缺省时卡片显示 `SKILL.md` 的 `name`。业务正文和 `description` 可以使用中文。
+- 技能卡片的中文标题写入 `agents/openai.yaml` 的 `interface.display_name`。例如 `wms-ocr-order-entry` 的显示名是「仓储做单」。缺省时卡片显示 `SKILL.md` 的 `name`。业务正文和 `description` 可以使用中文。
 
 ## 修改和发布
 
