@@ -40,6 +40,35 @@ class WorkPlanTests(unittest.TestCase):
         self.assertFalse(out["下一批"] or out["建议"])
         self.assertEqual(set(out["停止或待核"]), set(job["goals"][1:]))
 
+    def test_personal_reply_uses_only_authorized_counts(self):
+        job = sample("我还有啥", "积压", "我经办")
+        row = dict(fact("已核", access="本人待办汇总"), counts=dict(total=4, reminded=1, unit="张"))
+        tasks = {"待我审核": row, "积压": fact("已核", access="汇总"), "我经办": fact(access="明细")}
+        job["snapshot"].update(role="审核", access="本人待办汇总", tasks=tasks)
+        self.assertEqual(plan(job)["本人答复"], "你待审 4 张，其中 1 张已进入提醒范围，优先看这部分。当前只能提供本人待办汇总。")
+        row["counts"]["reminded"] = 0
+        self.assertNotIn("优先", plan(job)["本人答复"])
+        del row["counts"]["reminded"]
+        self.assertNotIn("提醒", plan(job)["本人答复"])
+        job["exclude"].append("待我审核")
+        self.assertNotIn("本人答复", plan(job))
+        job["snapshot"]["access"] = "拒绝"
+        self.assertNotIn("本人答复", plan(job))
+
+    def test_no_unapproved_or_invalid_count_in_personal_reply(self):
+        for extra in ({"reminded": 4}, {"total": True}, {"unit": "张（附带其他数据）"}, {"history": 12}):
+            job = sample("我还有啥")
+            row = dict(fact("已核", access="本人待办汇总"), counts={"total": 2, "unit": "张", **extra})
+            job["snapshot"].update(role="审核", access="本人待办汇总", tasks={"待我审核": row})
+            with self.assertRaises(ValueError):
+                plan(job)
+        for k, access, status in (("待我审核", "汇总", "已核"), ("积压", "本人待办汇总", "已核"),
+                                  ("待我审核", "本人待办汇总", "待查"), ("待我审核", "拒绝", "已核")):
+            row = dict(fact(status, access=access), counts={"total": 3, "unit": "张"})
+            job["snapshot"]["tasks"] = {k: row}
+            with self.assertRaises(ValueError):
+                plan(job)
+
     def test_personal_requires_assignment_not_general_summary(self):
         job = sample("我还有啥", "我经办")
         for access in ("汇总", "明细", "拒绝"):

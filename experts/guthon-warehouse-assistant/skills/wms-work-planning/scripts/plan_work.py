@@ -67,6 +67,23 @@ def valid_list(values, names):
     return (isinstance(values, list) and all(isinstance(v, str) and v in names for v in values))
 
 
+def personal_line(key, data):
+    counts = data["counts"]
+    require(key in PERSONAL_TASKS and data["access"] == PERSONAL and data["status"] == "已核")
+    require(isinstance(counts, dict) and set(counts) in ({"total", "unit"}, {"total", "reminded", "unit"}))
+    n, unit = counts["total"], counts["unit"]
+    require(type(n) is int and n >= 0 and unit in ("张", "单", "项", "笔", "件", "条", "批", "票", "个"))
+    label = "待审" if key == "待我审核" else key
+    line = f"你{label} {n} {unit}"
+    if "reminded" in counts:
+        m = counts["reminded"]
+        require(type(m) is int and 0 <= m <= n)
+        line += f"，其中 {m} {unit}已进入提醒范围"
+        if m:
+            line += "，优先看这部分"
+    return line + "。"
+
+
 def plan(job):
     require(isinstance(job, dict) and set(job) == {"scope", "snapshot", "goals", "exclude", "brief"})
     scope, snap, goals = job["scope"], job["snapshot"], job["goals"]
@@ -83,11 +100,16 @@ def plan(job):
     reads, stops, checked, questions = {}, {}, {}, []
     if snap["access"] == "拒绝":
         return {"下一批": {}, "停止或待核": {"本次范围": "受限"}, "已核": [], "追问": [], "建议": []}
+    replies = {}
     for key, data in tasks.items():
-        require(isinstance(data, dict) and set(data) == {"access", "status", "signal"} and
+        require(isinstance(data, dict) and set(data) - {"counts"} == {"access", "status", "signal"} and
                 isinstance(data["access"], str) and data["access"] in ACCESS and data["status"] in MODES and
                 isinstance(data["signal"], str) and
                 (not data["signal"] or (key, data["signal"]) in FOLLOW))
+
+        if "counts" in data:
+            require(snap["access"] == PERSONAL)
+            replies[key] = personal_line(key, data)
 
     def state(key):
         if key in exclusions:
@@ -144,7 +166,12 @@ def plan(job):
                 if (target not in reads and state(target) == "待查" and
                         tasks[target]["access"] == "明细" and hint not in tips):
                     tips.append(hint)
-    return {"下一批": reads, "停止或待核": stops, "已核": list(checked), "追问": questions, "建议": tips[:2]}
+    result = {"下一批": reads, "停止或待核": stops, "已核": list(checked), "追问": questions, "建议": tips[:2]}
+    if snap["access"] == PERSONAL and replies:
+        lines = [replies[key] for key in checked if key in replies]
+        if lines:
+            result["本人答复"] = "".join(lines) + "当前只能提供本人待办汇总。"
+    return result
 
 
 if __name__ == "__main__":
