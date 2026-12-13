@@ -16,7 +16,7 @@
 ```
 
 - `schema_ready` 按 `headerFields`、`lineFields` 映射，后续操作使用返回的 `operationBillType`。分别核实 `previewOrder`、`saveOrder` 为真和当前工具对应操作。`ocrEnabled` 只涉及识别。当前只有客户提单有已验证的保存流程。新类型可核字段，不套用客户提单流程。
-- `unsupported_type`、`schema_unavailable`、`denied` 区分未接入、配置不可用、无权限，保留草稿。旧版无动态目录时按当前项目已核实编码查配置。无 `orderSchema` 时仅客户提单可用明确支持的专用操作。`checkOrderPermission` 返回 `allowed` 也须整单预检和授权。
+- `unsupported_type`、`schema_unavailable`、`denied` 区分未接入、配置不可用、无权限。只保留员工当前可用的草稿，拒绝即停，不切换旧入口。旧版无动态目录时按当前项目已核实编码查配置。无 `orderSchema` 时仅客户提单可用明确支持的专用操作。`checkOrderPermission` 返回 `allowed` 也须整单预检和授权。
 
 ## 来源与实绩
 

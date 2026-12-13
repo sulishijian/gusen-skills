@@ -9,8 +9,8 @@ description: 同一仓储项目批量查多个完整单号、一次取同一报�
 
 ## 选择最少的只读请求
 
-- 已有完整单头可直接答。按时段、货主或仓库汇总优先用能覆盖全部条件的报表。只问张数且筛选齐全时用 SUM。需要物资行才取目标单 DETAIL。
-- `wms.queryReportByPage` 支持 BILLS 才取一次 `pageId=BILLS, operation=SCHEMA`，本轮限同项目、账号、机构和连接版本复用。**多个完整单号查单头**，仅当 `findMany.operation=FIND_MANY` 时优先用 BILLS/FIND_MANY，按[清单核号与续查](references/list-check.md)处理。另指定日期、仓库等条件须逐项核实。
+- 仅复用当前身份、岗位、权限与范围均未改变的完整单头。按时段、货主或仓库汇总优先用能覆盖全部条件的报表。只问张数且筛选齐全时用 SUM。需要物资行才取目标单 DETAIL。
+- `wms.queryReportByPage` 支持 BILLS 才取一次 `pageId=BILLS, operation=SCHEMA`，本轮限同项目、账号、机构和连接版本复用。**多个完整单号查单头**，仅当 `findMany.operation=FIND_MANY` 时优先用 BILLS/FIND_MANY，按[清单核号与续查](references/list-check.md)处理。限定日期、仓库或货主且批查不支持时，优先用能保留全部限定的获准报表，不移除条件查询。
 - 仅当 SCHEMA 的 `batch` 明示下述协议时用 BATCH 合并待查单号、混合请求和已知后续页。只有原生页时按实际 Schema 查询。权限拒绝即停该范围，不换入口重试。
 - 无批量能力时，先查获准报表是否支持多单号。已知类型与日期范围且仅需单头，按成本选 LIST（第一页可取 100 条）或 FIND。无可靠范围直接 FIND，禁止猜日期或扩大范围。清单不能证明明细。
 

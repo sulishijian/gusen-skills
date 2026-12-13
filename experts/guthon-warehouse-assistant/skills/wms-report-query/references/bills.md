@@ -1,6 +1,6 @@
 # 仓储单据
 
-`pageId=BILLS`。能力不明时看 `SCHEMA` 的 `examples`。目录返回 `billTypeCode`，请求字段为 `billtypeCode`。仅发送支持的筛选，额外条件另核，不能静默忽略。
+`pageId=BILLS`。能力不明时看 `SCHEMA` 的 `examples`。目录返回 `billTypeCode`，请求字段为 `billtypeCode`。所有范围限制必须生效。入口不支持所需条件时，先找可保留原范围的获准报表，否则说明缺口。不可移除仓库、货主等限定扩大查询。
 
 | operation | filters 内层 | 返回 |
 |---|---|---|
@@ -26,7 +26,7 @@
 
 整批共用全局分页，默认每页 100 条。保持筛选与页大小，按 `pagination.hasMore` 续页，核对累计条数与 `pagination.totalCount`。取齐且覆盖完整后才能判本范围未命中。`PARTIAL`、缺页、重复页或总数矛盾只报已见候选，其余待核。
 
-按 `items` 的 `BILL_CODE` 和 `BILL_TYPE_CODE` 精确回填原行，禁止按位置配对。跨页同号多条列候选待选。日期、仓库等附加条件另核。批查仅返回单头，物资行按选定单据查 `DETAIL`。
+按 `items` 的 `BILL_CODE` 和 `BILL_TYPE_CODE` 精确回填原行，禁止按位置配对。跨页同号多条列候选待选。有额外范围限定但批查无法保留时不走此批查。批查仅返回单头，物资行按选定单据查 `DETAIL`。
 
 ## 同号与明细
 
