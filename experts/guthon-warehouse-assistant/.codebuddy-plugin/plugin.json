@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.3.5",
+  "version": "2.4.0",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
@@ -35,14 +35,14 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "按权限巡检异常、核对客户账表，沿单号、批次和钢卷追踪业务。还能查库存、批量查单、核提单、识别原单、整理录单草稿和统计业务趋势。",
+    "zh": "货还在不在、这票还差多少、哪张单卡住了，直接说就行。也能帮你对账、查交班待办、做统计和整理单据。",
     "en": "Inspect warehouse exceptions, reconcile customer files and trace transactions. Check stock, find bills, review pickups, read documents and chart activity."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
   "defaultInitPrompt": {
-    "zh": "帮我查一下当前可见的库存汇总",
-    "en": "Summarize current visible stock."
+    "zh": "帮我看看现在库里还剩多少货，按仓库报个总数就行",
+    "en": "How much stock is left now? Give me totals by warehouse."
   },
   "plugin": "guthon-warehouse-assistant",
   "tags": [
@@ -61,16 +61,16 @@
   ],
   "quickPrompts": [
     {
-      "zh": "帮我查一下当前可见的库存汇总",
-      "en": "Summarize current visible stock."
+      "zh": "帮我看看现在库里还剩多少货，按仓库报个总数就行",
+      "en": "How much stock is left now? Give me totals by warehouse."
     },
     {
-      "zh": "统计这个仓库近三个月各类业务单据的张数，按周画趋势图",
-      "en": "Count bills by type for this warehouse over the last three months and chart the weekly trend."
+      "zh": "快交班了，帮我看看还有哪些事没办完",
+      "en": "My shift is ending. What still needs attention?"
     },
     {
-      "zh": "帮我把这张客户提单逐行核对库存，有多个批次的标出来",
-      "en": "Match each pickup line to stock and flag ambiguous batches."
+      "zh": "客户要提这些货，帮我看看够不够，差哪些",
+      "en": "Can we fill this pickup list? What would be short?"
     }
   ]
 }

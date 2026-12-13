@@ -16,7 +16,7 @@
 
 [WorkBuddy 谷小仓](experts/guthon-warehouse-assistant/README.md) 整包安装，内含 7 个公共 Skill 和 7 个专家专用 Skill。可以查库存、批量查单、逐行核提单、统计业务、识别原件和准备录单。仅核对时不写入。保存须另有当前单据的授权、权限和预检结果。
 
-谷小仓 2.3.5 的[异常巡检](experts/guthon-warehouse-assistant/skills/wms-exception-inspection/SKILL.md)、[客户对账](experts/guthon-warehouse-assistant/skills/wms-reconciliation/SKILL.md)和[业务链追踪](experts/guthon-warehouse-assistant/skills/wms-business-review/references/全业务链追踪.md)按当前员工权限取证。使用 Excel 对账需 openpyxl，生成差异表另核导出权限。CSV 核对可直接返回结果。
+谷小仓 2.4.0 的[异常巡检](experts/guthon-warehouse-assistant/skills/wms-exception-inspection/SKILL.md)、[客户对账](experts/guthon-warehouse-assistant/skills/wms-reconciliation/SKILL.md)和[业务链追踪](experts/guthon-warehouse-assistant/skills/wms-business-review/references/全业务链追踪.md)按当前员工权限取证。使用 Excel 对账需 openpyxl，生成差异表另核导出权限。CSV 核对可直接返回结果。
 
 ### 员工换岗与交接
 
