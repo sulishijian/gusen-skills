@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
@@ -22,7 +22,10 @@
     "./skills/wms-document-ocr",
     "./skills/wms-ocr-order-entry",
     "./skills/wms-oxr",
-    "./skills/wms-somark"
+    "./skills/wms-somark",
+    "./skills/wms-work-planning",
+    "./skills/wms-business-diagnosis",
+    "./skills/wms-service-feedback"
   ],
   "expertType": "agent",
   "agentName": "guthon-warehouse-assistant",
@@ -35,8 +38,8 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "货还在不在、这票还差多少、哪张单卡住了，直接说就行。也能帮你对账、查交班待办、做统计和整理单据。",
-    "en": "Inspect warehouse exceptions, reconcile customer files and trace transactions. Check stock, find bills, review pickups, read documents and chart activity."
+    "zh": "客户催了、车到了还提不出货、交班前怕漏事，直接说情况。谷小仓会按你的权限核对记录，说明卡在哪、下一步先查什么。",
+    "en": "Check stalled pickups, account discrepancies and pending work. See what the records confirm and what to check next within your access."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
@@ -65,12 +68,12 @@
       "en": "How much stock is left now? Give me totals by warehouse."
     },
     {
-      "zh": "快交班了，帮我看看还有哪些事没办完",
-      "en": "My shift is ending. What still needs attention?"
+      "zh": "快交班了，我还有什么没办完，哪些快到期了？",
+      "en": "My shift is ending. What is still pending and what is due soon?"
     },
     {
-      "zh": "客户要提这些货，帮我看看够不够，差哪些",
-      "en": "Can we fill this pickup list? What would be short?"
+      "zh": "车已经到了，货还提不出来，帮我看看卡在哪了",
+      "en": "The truck is here but cannot pick up the goods. What is blocking it?"
     }
   ]
 }

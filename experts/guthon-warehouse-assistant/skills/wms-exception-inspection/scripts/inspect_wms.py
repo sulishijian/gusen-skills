@@ -3,7 +3,7 @@ import argparse
 import json
 import re
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
@@ -23,6 +23,9 @@ TEMPLATES = {
     "approval": ("BILL_DATE", "DATA_OPTSTATE"),
 }
 STATE = {"warning": "预警待处理", "receiving": "收货待入库", "vehicle": "车辆待调度", "approval": "待审核"}
+RECHECK = {"warning": "核对预警是否已处理", "receiving": "核对验收和实际入库记录",
+           "vehicle": "核对本趟签到、排队和调度状态", "approval": "核对单据最新状态和当前流程节点"}
+KILOGRAMS = {"吨": 1000, "t": 1000, "T": 1000, "千克": 1, "公斤": 1, "kg": 1, "KG": 1}
 GAPS = {"dispatch": ("已安排未实提", "实提超安排"), "pickup": ("提单未提完", "实提超需求"),
         "transfer": ("过户预报待执行", "过户量超预报"), "transit": ("调拨到库待核", "实入超实拨")}
 DIMENSIONS = ("project", "account", "org", "warehouse")
@@ -101,6 +104,51 @@ def day(value):
     return stamp.date()
 
 
+def local_time(value):
+    # Day-only dates must never be interpreted as a midnight time limit.
+    require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2})?", text(value)))
+    return datetime.fromisoformat(value)
+
+
+def deadline_risk(source, get, end):
+    columns = fields_for(source)
+    require(columns["deadline"] not in {columns["value"], columns["date"], TEMPLATES[source["rule"]][0]})
+    now, due = local_time(source["asOf"]), local_time(get("deadline"))
+    require(now.date() == end)
+    minutes = source.get("noticeMinutes", 0)
+    require(type(minutes) is int and minutes >= 0)
+    remaining = due - now
+    if remaining > timedelta(minutes=minutes):
+        return []
+    label = "已超时" if due < now else "已到截止时间" if due == now else "即将到时"
+    return [{"issue": STATE[source["rule"]] + "，" + label, "asOf": now.isoformat(),
+             "deadline": due.isoformat(), "noticeMinutes": minutes, "nextCheck": RECHECK[source["rule"]]}]
+
+
+def converted(value, unit, target, kind):
+    if unit == target:
+        return value
+    require(kind == "weight" and unit in KILOGRAMS and target in KILOGRAMS)
+    return value * KILOGRAMS[unit] / KILOGRAMS[target]
+
+
+def demand_risk(source, get, kind):
+    # Compare once per authorized balance, never sum copies of that balance.
+    require(source.get("demandVerified") is True and source["demandAsOf"] == source["asOf"])
+    field = "demand" + kind.title()
+    unit = text(get(kind + "Unit"))
+    with localcontext() as ctx:
+        ctx.prec = 120
+        need = converted(number(get(field)), text(get(field + "Unit")), unit, kind)
+        free = number(get(kind + "Free"))
+        require(need >= 0 and 0 <= free <= number(get(kind)))
+        if need <= free:
+            return []
+        return [{"issue": "本批可供不足", "metric": kind, "value": str(need - free), "unit": unit,
+                 "demand": str(need), "available": str(free), "asOf": source["asOf"],
+                 "nextCheck": "核对共用批次需求、已有占用和允许替代的批次"}]
+
+
 def page_number(value):
     if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
@@ -128,7 +176,7 @@ def fields_for(source):
     return columns
 
 
-def inspect_metric(rule, get, kind):
+def inspect_metric(rule, get, kind, plan_unit=False):
     value = number(get(kind))
     if rule == "stock":
         results = []
@@ -147,12 +195,12 @@ def inspect_metric(rule, get, kind):
                 prefix = "in" + kind.title()
                 planned, actual = value, number(get(prefix))
                 measured, target = text(get(prefix + "Unit")), text(get(kind + "Unit"))
-                if measured != target:
-                    kilograms = {"吨": 1000, "t": 1000, "T": 1000, "千克": 1, "公斤": 1, "kg": 1, "KG": 1}
-                    require(kind == "weight" and measured in kilograms and target in kilograms)
-                    actual = actual * kilograms[measured] / kilograms[target]
+                actual = converted(actual, measured, target, kind)
             else:
                 planned, actual = number(get("plan" + kind.title())), value
+                if plan_unit:
+                    planned = converted(planned, text(get("plan" + kind.title() + "Unit")),
+                                        text(get(kind + "Unit")), kind)
             require(planned >= 0 and actual >= 0)
             value = planned - actual
     if not value:
@@ -167,7 +215,7 @@ def inspect_metric(rule, get, kind):
     return [item]
 
 
-def inspect_row(source, get, end, missing=None):
+def inspect_row(source, get, end, missing=None, partial=False):
     if missing is None:
         missing = []
     rule = source["rule"]
@@ -176,7 +224,15 @@ def inspect_row(source, get, end, missing=None):
         waiting, done = source["pending"], source["clear"]
         require(isinstance(waiting, list) and isinstance(done, list) and not set(waiting).intersection(done))
         require(state in waiting or state in done)
-        return [{"issue": STATE[rule]}] if state in waiting else []
+        if state in done:
+            return []
+        results = [{"issue": STATE[rule]}]
+        if "deadline" in source.get("fields", {}) or "noticeMinutes" in source:
+            try:
+                results.extend(deadline_risk(source, get, end))
+            except ERRORS:
+                missing.append("deadline")
+        return results
     if rule == "fee":
         value = number(get("value"))
         return [{"issue": "未收费金额待核", "value": str(value),
@@ -184,9 +240,18 @@ def inspect_row(source, get, end, missing=None):
     results = []
     for kind in ("qty", "weight"):
         try:
-            results.extend(inspect_metric(rule, get, kind))
+            metrics = inspect_metric(rule, get, kind, "plan" + kind.title() + "Unit" in source.get("fields", {}))
+            results.extend(metrics)
         except ERRORS:
             missing.append(kind)
+            continue
+        demand = "demand" + kind.title()
+        if rule == "stock" and demand in source.get("fields", {}):
+            try:
+                require(not partial and not metrics)
+                results.extend(demand_risk(source, get, kind))
+            except ERRORS:
+                missing.append(demand)
     if rule == "ledger":
         try:
             discrepancies = page_number(get("differences"))
@@ -197,10 +262,12 @@ def inspect_row(source, get, end, missing=None):
             missing.append("differences")
     if rule == "pickup" and any(Decimal(item["value"]) > 0 for item in results):
         try:
-            remaining = (day(get("expiry")) - end).days
+            expiry = day(get("expiry"))
+            remaining = (expiry - end).days
             if remaining <= source.get("noticeDays", 0):
                 results.append({"issue": "提单已过期" if remaining < 0 else "提单今日到期" if remaining == 0
-                                else "提单临期", "remainingDays": remaining})
+                                else "提单临期", "remainingDays": remaining, "expiry": expiry.isoformat(),
+                                "asOf": end.isoformat(), "nextCheck": "核对有效期变更、已安排和实际提走量"})
         except ERRORS:
             missing.append("expiry")
     return results
@@ -253,7 +320,7 @@ def check_scope(row, columns, scope, verified):
         require("date" in verified)
 
 
-def inspect_source(source, scope):
+def inspect_source(source, scope, incomplete=False, job=None):
     rule = source["rule"]
     require(rule in TEMPLATES and source["scope"] == scope)
     for dim in scope:
@@ -294,6 +361,11 @@ def inspect_source(source, scope):
     require(type(days) is int and days >= 0)
     columns = fields_for(source)
     if rule == "stock":
+        declared = {k for k in ("demandQty", "demandWeight") if k in columns}
+        if declared or "demandVerified" in source or "demandAsOf" in source:
+            require(declared)
+            used = {columns[k] for k in ("qty", "weight", "qtyFree", "weightFree", "qtyLock", "weightLock")}
+            require(len({columns[k] for k in declared} - used) == len(declared))
         verified = [*verified, "date"]
     pages, partial = get_pages(source, scope)
     by_key, alerts, unknown = {}, [], 0
@@ -319,11 +391,15 @@ def inspect_source(source, scope):
                     by_key[key] = None
             else:
                 by_key[key] = row
-    omitted = {x.get("name") if isinstance(x, dict) else x for page in source["pages"]
-               for x in page.get("omittedColumns", [])}
+    omitted = set()
+    for part in evidence(job or {}, source):
+        items = part.get("omittedColumns", [])
+        require(isinstance(items, list))
+        omitted.update(text(x.get("name") if isinstance(x, dict) else x) for x in items)
     require(not omitted.intersection(keys))
     if omitted.intersection(columns.values()):
         partial = True
+    demand_incomplete = partial or incomplete or bool(unknown)
     for key, row in by_key.items():
         try:
             require(row is not None)
@@ -331,7 +407,7 @@ def inspect_source(source, scope):
                 require(columns[field] not in omitted)
                 return row[columns[field]]
             missing = []
-            findings = inspect_row(source, value, end, missing)
+            findings = inspect_row(source, value, end, missing, demand_incomplete)
             if missing:
                 unknown += 1
             if findings:
@@ -373,7 +449,7 @@ def inspect_reports(data):
             elif "仅汇总" in flags and source.get("access") != "summary":
                 result = {"status": "仅汇总"}
             else:
-                result = inspect_source(source, scope)
+                result = inspect_source(source, scope, "未取齐" in flags, data)
                 if "未取齐" in flags:
                     result.pop("exceptionCount", None)
                     if "alerts" in result:

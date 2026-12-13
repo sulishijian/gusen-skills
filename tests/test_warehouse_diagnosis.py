@@ -1,0 +1,119 @@
+"""Fictitious diagnostic evidence. No warehouse requests."""
+import json
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / 'experts' / 'guthon-warehouse-assistant'
+SKILL = ROOT / "skills/wms-business-diagnosis"
+SCRIPT = SKILL / "scripts/diagnose.py"
+diagnose = runpy.run_path(str(SCRIPT))["diagnose"]
+
+
+def case(scenario, *facts):
+    def header():
+        return dict(scope=dict(project="P", account="A", org="O", warehouse="W", owner="C",
+                               target="TEST", asOf="S", revision="R"),
+                    access="DETAIL", status="OK", complete=True)
+
+    return dict(header(), scenario=scenario,
+                sources=[dict(header(), tool="wms.queryReportByPage", operation="REPORT", facts=f)
+                         for f in facts])
+
+
+def example():
+    return json.loads((SKILL / "references/evidence.md").read_text(encoding="utf8").split("```json")[1].split("```")[0])
+
+
+class DiagnosisTests(unittest.TestCase):
+    def test_capacity_shared_stock(self):
+        data = example()
+        result = diagnose(data)
+        self.assertIn("缺 1 卷", str(result["已证实"]))
+        self.assertIn("重量满足", str(result["已证实"]))
+        facts = data["sources"][0]["facts"]
+        facts["quantity"]["supply"][0] = "11"
+        facts["weight"]["supply"][0] = "46.9"
+        self.assertIn("件数满足", str(diagnose(data)))
+        self.assertIn("缺 0.1 吨", str(diagnose(data)))
+
+    def test_mixed_and_partial_evidence(self):
+        data = example()
+        facts = data["sources"][0]["facts"]
+        del facts["weight"]["lines"]["01"]
+        self.assertNotIn("缺 1 卷", str(diagnose(data)))
+        del facts["weight"]
+        self.assertIn("重量", str(diagnose(data)["待核"]))
+        for v in ("NaN", "Infinity", "-1", 0.1, "1e12", True):
+            facts["quantity"]["supply"][0] = v
+            with self.assertRaises(ValueError):
+                diagnose(data)
+
+    def test_scope_and_later_denial(self):
+        for field in example()["scope"]:
+            data = example()
+            data["sources"][0]["scope"][field] = "other"
+            with self.assertRaises(ValueError):
+                diagnose(data)
+        for key, value in (("access", "SUMMARY"), ("access", "DENIED"), ("status", "error"),
+                           ("complete", False), ("complete", 1), ("partial", True), ("code", 403)):
+            for level in ("top", "last"):
+                data = case("单据卡住", {"pending": True}, {"approvalRequired": True})
+                (data if level == "top" else data["sources"][-1])[key] = value
+                with self.assertRaises(ValueError):
+                    diagnose(data)
+
+    def test_missing_wrong_and_unsafe_sources(self):
+        for change in ({"tool": "proxy.wms.queryReportByPage"}, {"operation": "saveOrder"},
+                       {"facts": {"pending": 1}}, {"facts": {"pending": True, "phone": "X"}},
+                       {"scope": {}}, {"facts": {"arrived": True}}):
+            data = case("单据卡住", {"pending": True})
+            data["sources"][0].update(change)
+            with self.assertRaises(ValueError):
+                diagnose(data)
+
+    def test_no_assumed_workflow_and_contradictions(self):
+        job = case("单据卡住", {"pending": True, "lockPresent": True})
+        self.assertIn("尚不确定", str(diagnose(job)["待核"]))
+        self.assertIn("占用", str(diagnose(job)["可能原因"]))
+        job["sources"][0]["facts"]["approvalRequired"] = True
+        self.assertIn("要求先审核", str(diagnose(job)["已证实"]))
+        result = diagnose(case("单据卡住", {"pending": True}, {"pending": False}))
+        self.assertFalse(result["已证实"] or result["可能原因"])
+        self.assertTrue(result["待核"])
+
+    def test_truck(self):
+        result = diagnose(case("车到提不出", {"arrived": True, "queued": True}))
+        self.assertIn("待调度", str(result["已证实"]))
+        self.assertIn("出门情况未核实", str(result["待核"]))
+        self.assertNotIn("超时", str(result))
+        result = diagnose(case("车到提不出", {"arrived": True, "queued": True, "exited": True}))
+        self.assertNotIn("待调度", str(result["已证实"]))
+        self.assertIn("按车次", str(result["待核"]))
+
+    def test_ledger_dependency(self):
+        job = case("账货不符", {"different": True, "reversal": True})
+        self.assertFalse(diagnose(job)["已证实"])
+        job["sources"][0]["facts"]["aligned"] = True
+        result = diagnose(job)
+        self.assertIn("差异", str(result["已证实"]))
+        self.assertIn("冲销", str(result["可能原因"]))
+        self.assertNotIn("冲销", str(result["已证实"]))
+
+    def test_cli_and_duplicate_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "example.json"
+            for content, valid in ((json.dumps(example()), True),
+                                   ('{"access":"DENIED","access":"DETAIL",' + json.dumps(example())[1:], False)):
+                src.write_text(content, encoding="utf8")
+                response = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SCRIPT), str(src)],
+                                          capture_output=True, encoding="utf8")
+                self.assertEqual(response.returncode == 0, valid)
+                if valid:
+                    self.assertEqual(json.loads(response.stdout), diagnose(example()))
+                else:
+                    self.assertEqual(response.stdout, "")
+                    self.assertNotIn("DENIED", response.stderr)

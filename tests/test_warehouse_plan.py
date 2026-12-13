@@ -1,0 +1,124 @@
+"""Read planning is deterministic given verified, fictional facts."""
+import json
+import runpy
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / "experts" / "guthon-warehouse-assistant"
+SK = ROOT / "skills" / "wms-work-planning"
+api = runpy.run_path(str(SK / "scripts" / "plan_work.py"))
+plan = api["plan"]
+
+
+def sample(*goals):
+    request = json.loads((SK / "references" / "plan.md").read_text(encoding="utf8").split("```json")[1].split("```")[0])
+    if goals:
+        request["goals"] = list(goals)
+    return request
+
+
+def fact(status="待查", signal="", access="明细"):
+    return dict(status=status, signal=signal, access=access)
+
+
+class WorkPlanTests(unittest.TestCase):
+    def test_example_is_runnable_and_uses_registered_skills(self):
+        result = plan(sample())
+        self.assertEqual(list(result["下一批"]), ["追溯", "发货"])
+        self.assertEqual(result["停止或待核"], {"实提": "受限"})
+        self.assertEqual(result["建议"], ["查看锁定来源"])
+        for skill in api["SKILL"].values():
+            self.assertTrue((ROOT / "skills" / skill / "SKILL.md").is_file())
+
+    def test_distinct_role_assignment_not_authorization(self):
+        for role, tasks in api["ROLES"].items():
+            job = sample("我还有啥")
+            job["snapshot"].update(role=role, tasks={})
+            self.assertFalse(plan(job)["下一批"])
+            self.assertEqual(list(plan(job)["停止或待核"]), tasks)
+            job["snapshot"]["tasks"] = {k:fact() for k in tasks}
+            self.assertEqual(list(plan(job)["下一批"]), tasks)
+        self.assertEqual(len(plan(sample("我还有啥"))["追问"]), 1)
+
+    def test_stale_snapshot_rejected_before_advice(self):
+        for key in api["SCOPE"]:
+            job = sample()
+            job["scope"][key] = "other"
+            with self.assertRaises(ValueError):
+                plan(job)
+
+    def test_denied_and_summary_never_suggest_detail(self):
+        for access in ("拒绝", "汇总"):
+            job = sample("库存", "差异追踪")
+            job["snapshot"]["access"] = access
+            result = plan(job)
+            for k in ("建议", "已核", "下一批"):
+                self.assertFalse(result[k])
+        job["snapshot"]["tasks"]["库存"] = fact("已核", "有锁定", "汇总")
+        self.assertEqual(plan(job)["已核"], ["库存"])
+        self.assertFalse(plan(job)["建议"])
+
+    def test_partial_and_refused_branches_never_trigger_dependent_reads(self):
+        for status in ("查空", "不完整", "未接入", "受限"):
+            job = sample("开不了", "差异追踪", "趋势")
+            job["snapshot"]["tasks"].update(定位=fact(status), 状态=fact(), 对账=fact(status,"有差异"), 趋势=fact())
+            self.assertEqual(list(plan(job)["下一批"]), ["趋势"])
+            self.assertFalse(plan(job)["建议"])
+
+    def test_reuse_cancel_and_optional_followup(self):
+        job = sample("差异追踪", "对账", "差异追踪", "库存")
+        job["exclude"] = ["锁定"]
+        result = plan(job)
+        self.assertEqual(list(result["下一批"]), ["追溯"])
+        self.assertFalse(result["建议"])
+        job.update(brief=True, exclude=[])
+        self.assertFalse(plan(job)["建议"])
+        job["snapshot"]["tasks"]["对账"] = fact("已核")
+        self.assertFalse(plan(job)["下一批"])
+
+    def test_disambiguate_first_do_not_guess_gate_or_retry(self):
+        job = sample("车等货", "车出门")
+        tasks = job["snapshot"]["tasks"]
+        tasks.update(定位=fact(), 排队=fact(), 出门=fact())
+        self.assertEqual(list(plan(job)["下一批"]), ["定位"])
+        tasks["定位"] = fact("已核")
+        self.assertEqual(list(plan(job)["下一批"]), ["排队", "发货"])
+        self.assertNotIn("出门", plan(job)["停止或待核"])
+
+    def test_no_downstream_reads_when_pickup_hidden(self):
+        job = sample("车等货", "趋势")
+        job["snapshot"]["tasks"].update(定位=fact("已核"), 排队=fact(), 提单=fact("受限"), 趋势=fact())
+        self.assertEqual(list(plan(job)["下一批"]), ["排队", "趋势"])
+
+    def test_diagnosis_does_not_release_or_attribute_a_shortage(self):
+        job = sample("缺货查因")
+        tasks = job["snapshot"]["tasks"]
+        tasks["配货"] = fact("已核", "缺货")
+        tasks["锁定"] = fact(access="拒绝")
+        self.assertFalse(plan(job)["下一批"])
+        self.assertFalse(plan(job)["建议"])
+        tasks["锁定"] = fact()
+        self.assertEqual(plan(job)["下一批"], {"锁定":"wms-report-query"})
+        self.assertFalse(plan(job)["建议"])
+        tasks["配货"] = fact("已核")
+        self.assertFalse(plan(job)["下一批"])
+
+    def test_recommendations_are_read_only_authorized_and_bounded(self):
+        job = sample("库存", "对账", "提单")
+        job["snapshot"]["tasks"].update(提单=fact("已核", "临期未提"), 预警=fact())
+        self.assertEqual(plan(job)["建议"], ["查看锁定来源", "从差异行查最近一次变动"])
+        job["snapshot"]["tasks"]["锁定"] = fact("未接入")
+        self.assertEqual(plan(job)["建议"], ["从差异行查最近一次变动", "核对到期前还没提的数量"])
+        job["snapshot"]["tasks"]["追溯"] = fact(access="汇总")
+        self.assertEqual(len(plan(job)["建议"]), 1)
+
+    def test_bad_input_and_write_requests(self):
+        for name in ("saveOrder", "审核", "发送", "导出"):
+            with self.assertRaises(ValueError):
+                plan(sample(name))
+        job = sample()
+        job["snapshot"]["tasks"]["库存"]["denied"] = True
+        with self.assertRaises(ValueError):
+            plan(job)
+        with self.assertRaises(ValueError):
+            json.loads('{"access":false,"access":true}',object_pairs_hook=api["unique"])

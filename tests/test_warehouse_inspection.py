@@ -287,6 +287,115 @@ class InspectionTests(unittest.TestCase):
                         GOODS_WEIGHT="3.4", OFORECAST_DETAIL_OUTNUM=0, OFORECAST_DETAIL_OUTWEIGHT=0)
         self.assertEqual(self.findings()[2]["issue"], "提单今日到期")
 
+    def pending_approval(self):
+        self.source.update(rule="approval", asOf="2026-12-13 12:00", noticeMinutes=30,
+                           fields=dict(value="STATE", date="OCONSIGN_DATE", deadline="DUE"),
+                           pending=["等审核"], clear=["已审"])
+        self.row.update(STATE="等审核", DUE="2026-12-13 12:30")
+
+    def test_pending_risk_window_and_completion(self):
+        self.pending_approval()
+        for clock, outcome in [("12:30", "即将到时"), ("12:00", "已到截止时间"), ("11:59:59", "已超时")]:
+            self.row.update(DUE="2026-12-13T" + clock)
+            risk = self.findings()[1]
+            self.assertIn(outcome, risk["issue"])
+            self.assertIn("流程", risk["nextCheck"])
+            self.assertEqual(risk["noticeMinutes"], 30)
+        self.row.update(DUE="2026-12-13 12:30:01")
+        self.assertEqual(self.findings(), [{"issue": "待审核"}])
+        self.row.update(DUE="2026-12-12 08:00", STATE="已审")
+        self.assertEqual(self.result()["alerts"], [])
+        self.row["STATE"] = "等审核"
+        self.source.pop("noticeMinutes")
+        self.assertIn("已超时", self.findings()[1]["issue"])
+        self.row["DUE"] = "2026-12-13 12:01"
+        self.assertEqual(len(self.findings()), 1)
+
+    def test_missing_deadline_and_invalid_parameters_do_not_guess(self):
+        for clock in (None, "2026-12-13", "2026-12-13T09:00:00Z", "2026-12-13 12:00+08:00"):
+            self.pending_approval()
+            self.row["DUE"] = clock
+            self.assertEqual(self.findings(), [{"issue": "待审核"}])
+            self.assertEqual(self.result()["alerts"][0]["unverified"], ["deadline"])
+        for change in (dict(noticeMinutes=True), dict(noticeMinutes=-1), dict(noticeMinutes=0.5),
+                       dict(asOf="2026-12-14 12:00"), dict(asOf="2026-12-13")):
+            self.pending_approval()
+            self.source.update(change)
+            self.assertEqual(self.result()["status"], "待核")
+            self.assertEqual(len(self.findings()), 1)
+        self.pending_approval()
+        self.row["OCONSIGN_DATE"] = "2026-12-13 09:00"
+        self.source["fields"]["deadline"] = "OCONSIGN_DATE"
+        self.assertEqual(self.findings(), [{"issue": "待审核"}])
+        self.assertEqual(self.result()["status"], "待核")
+
+    def stock_demand(self):
+        self.source.update(rule="stock", asOf="2026-12-13 09:00", demandAsOf="2026-12-13 09:00",
+                           demandVerified=True, fields=dict(demandQty="Q", demandQtyUnit="U",
+                                                            demandWeight="W", demandWeightUnit="WU"))
+        self.row.update(GOODS_NUM=20, GOODS_SUPPLYNUM=10, GOODS_SLOCKNUM=8,
+                        GOODS_WEIGHT="5.5", GOODS_SUPPLYWEIGHT="5", GOODS_SLOCKWEIGHT="0.5",
+                        Q=11, U="卷", W="5100", WU="千克")
+
+    def test_snapshot_and_verified_net_demand(self):
+        self.stock_demand()
+        qty, weight = self.findings()
+        self.assertEqual((qty["issue"], qty["value"], qty["unit"]), ("本批可供不足", "1", "卷"))
+        self.assertEqual((weight["value"], weight["unit"]), ("0.1", "吨"))
+        self.assertIn("共用", qty["nextCheck"])
+        self.row.update(Q=10, W="5000")
+        self.assertEqual(self.result()["alerts"], [])
+        self.row.update(U="捆", WU="卷")
+        self.assertEqual(self.result()["status"], "待核")
+        self.assertEqual(self.result()["alerts"], [])
+
+    def test_uncertain_stock_demand_has_no_false_shortage(self):
+        for change in (dict(demandVerified=False), dict(demandAsOf="2026-12-13 11:00"), dict(complete=False)):
+            self.stock_demand()
+            self.source.update(change)
+            self.assertNotEqual(self.result()["status"], "已查全")
+            self.assertEqual(self.result()["alerts"], [])
+        self.source.pop("complete")
+        self.stock_demand()
+        self.source["fields"]["demandQty"] = "GOODS_NUM"
+        self.assertNotIn("alerts", self.result())
+        self.stock_demand()
+        self.row["GOODS_SUPPLYNUM"] = -1
+        self.assertEqual(self.findings()[0]["issue"], "可供为负待核")
+        self.assertNotIn("qty", [r["metric"] for r in self.findings() if r["issue"] == "本批可供不足"])
+
+    def test_risk_never_reuses_withdrawn_or_missing_fields(self):
+        self.pending_approval()
+        for layer in [self.data, self.source, self.page, self.row]:
+            for access in ("summary", "denied"):
+                previous = layer.copy()
+                layer.update(access=access)
+                self.assertNotIn("alerts", self.result())
+                layer.clear()
+                layer.update(previous)
+            layer["omittedColumns"] = ["DUE"]
+            self.assertEqual(self.findings(), [{"issue": "待审核"}])
+            self.assertEqual(self.result()["status"], "未取齐")
+            del layer["omittedColumns"]
+        self.stock_demand()
+        self.data.update(access="summary")
+        self.assertNotIn("alerts", self.result())
+
+    def test_open_pickup_expiry_converts_verified_units(self):
+        self.source.update(rule="pickup", noticeDays=1, fields=dict(planWeightUnit="PLAN_UNIT"))
+        self.row.update(OFORECAST_DATE="2026-12-02", VALIDITY_DATE="2026-12-14", GOODS_NUM=1,
+                        GOODS_WEIGHT=1500, PLAN_UNIT="公斤", OFORECAST_DETAIL_OUTNUM=1,
+                        OFORECAST_DETAIL_OUTWEIGHT="1.5")
+        self.assertEqual(self.result()["alerts"], [])
+        self.row["OFORECAST_DETAIL_OUTWEIGHT"] = "1.4"
+        gap, risk = self.findings()
+        self.assertEqual(gap["value"], "0.1")
+        self.assertEqual((risk["remainingDays"], risk["expiry"]), (1, "2026-12-14"))
+        self.assertIn("实际", risk["nextCheck"])
+        self.row["PLAN_UNIT"] = "件"
+        self.assertEqual(self.result()["status"], "待核")
+        self.assertEqual(self.result()["alerts"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
