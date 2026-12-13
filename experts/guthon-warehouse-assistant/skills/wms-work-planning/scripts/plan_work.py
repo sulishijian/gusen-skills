@@ -43,6 +43,9 @@ FOLLOW = {
     ("实提", "已提"): ("出门", "核实同一趟车的出门记录"),
     ("状态", "待处理"): ("权限", "看看这张单现在能办什么"),
 }
+PERSONAL = "本人待办汇总"
+PERSONAL_TASKS = {"待收", "待发", "待上架", "待验", "待制单", "待我审核", "待结算"}
+ACCESS = {"明细", "汇总", "拒绝", PERSONAL}
 MODES = {"待查", "已核", "查空", "受限", "未接入", "不完整"}
 SUMMARY = {"经营汇总", "趋势", "库存", "积压", "预警", "待结算", "待收", "待发",
            "待上架", "待验", "待我审核", "待制单", "在途", "我经办"}
@@ -70,7 +73,7 @@ def plan(job):
     require(isinstance(scope, dict) and scope.keys() == SCOPE and
             all(isinstance(v, str) and v.strip() == v and v for v in scope.values()))
     require(isinstance(snap, dict) and set(snap) == {"scope", "role", "access", "tasks"} and
-            snap["scope"] == scope and snap["access"] in ("明细", "汇总", "拒绝"))
+            snap["scope"] == scope and isinstance(snap["access"], str) and snap["access"] in ACCESS)
     tasks, role = snap["tasks"], snap["role"]
     require(isinstance(role, str) and role in (*ROLES, "未确定"))
     require(isinstance(tasks, dict) and tasks.keys() <= SKILL.keys())
@@ -82,7 +85,7 @@ def plan(job):
         return {"下一批": {}, "停止或待核": {"本次范围": "受限"}, "已核": [], "追问": [], "建议": []}
     for key, data in tasks.items():
         require(isinstance(data, dict) and set(data) == {"access", "status", "signal"} and
-                data["access"] in ("明细", "汇总", "拒绝") and data["status"] in MODES and
+                isinstance(data["access"], str) and data["access"] in ACCESS and data["status"] in MODES and
                 isinstance(data["signal"], str) and
                 (not data["signal"] or (key, data["signal"]) in FOLLOW))
 
@@ -94,6 +97,10 @@ def plan(job):
             return "待核权限"
         if data["access"] == "拒绝" or data["status"] == "受限":
             return "受限"
+        if PERSONAL in (snap["access"], data["access"]):
+            if key not in PERSONAL_TASKS or data["access"] != PERSONAL:
+                return "受限"
+            return data["status"]
         summary = "汇总" in (snap["access"], data["access"])
         if summary and (key not in SUMMARY or data["access"] != "汇总"):
             return "仅汇总，不能用此来源"

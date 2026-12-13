@@ -30,6 +30,24 @@ class WorkPlanTests(unittest.TestCase):
         for skill in api["SKILL"].values():
             self.assertTrue((ROOT / "skills" / skill / "SKILL.md").is_file())
 
+    def test_only_assigned_summary_hides_other_visible_counts(self):
+        job = sample("我还有啥", "我经办", "积压", "预警", "经营汇总", "状态")
+        tasks = {k: fact("已核", access="汇总") for k in job["goals"][1:]}
+        tasks["待我审核"] = fact("已核", access="本人待办汇总")
+        job["snapshot"].update(role="审核", access="本人待办汇总", tasks=tasks)
+        out = plan(job)
+        self.assertEqual(out["已核"], ["待我审核"])
+        self.assertFalse(out["下一批"] or out["建议"])
+        self.assertEqual(set(out["停止或待核"]), set(job["goals"][1:]))
+
+    def test_personal_requires_assignment_not_general_summary(self):
+        job = sample("我还有啥", "我经办")
+        for access in ("汇总", "明细", "拒绝"):
+            tasks = {"待我审核": fact(access=access), "我经办": fact(access="本人待办汇总")}
+            job["snapshot"].update(role="审核", access="本人待办汇总", tasks=tasks)
+            out = plan(job)
+            self.assertFalse(out["下一批"] or out["已核"] or out["建议"])
+
     def test_distinct_role_assignment_not_authorization(self):
         for role, tasks in api["ROLES"].items():
             job = sample("我还有啥")

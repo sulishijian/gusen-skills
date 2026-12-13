@@ -48,12 +48,22 @@ def amount(pair, kind):
 
 
 def balance(data, kind):
-    check(isinstance(data, dict) and data.keys() == {"stock", "supply", "lines"})
-    lines = data["lines"]
-    check(text(data["stock"]) and isinstance(lines, dict) and lines and all(map(text, lines)))
+    check(isinstance(data, dict) and text(data.get("stock")))
+    total = kind == "weight" and data.keys() == {"stock", "supply", "total", "covers"}
+    if total:
+        rows = data["covers"]
+        check(isinstance(rows, list) and rows and all(map(text, rows)) and len(set(rows)) == len(rows))
+    else:
+        check(data.keys() == {"stock", "supply", "lines"})
+        lines = data["lines"]
+        check(isinstance(lines, dict) and lines and all(map(text, lines)))
     with localcontext() as ctx:
         ctx.prec = 50
         supply, unit = amount(data["supply"], kind)
+        if total:
+            demand, u = amount(data["total"], kind)
+            check(u == unit and demand > 0)
+            return data["stock"], unit, supply - demand, dict.fromkeys(rows)
         needs = {}
         for row, pair in lines.items():
             n, u = amount(pair, kind)
@@ -87,16 +97,19 @@ def diagnose(job):
             values[key] = value
             refs.setdefault(key, []).append(index)
 
+    if "weight" in values and None in values["weight"][3].values():
+        check("quantity" in values)
     result = {key: [] for key in ("已证实", "可能原因", "待核", "下一步")}
     if conflicts:
         result["待核"].append("同一范围的证据相互矛盾，暂停判断。")
         result["下一步"].append("核对同一对象、截点、状态和冲销后重查。")
         return result
 
-    def note(group, message, *keys):
+    def note(group, message, *keys, first=False):
         ids = sorted({n for key in keys for n in refs.get(key, [])})
         tail = "（依据 " + "、".join(map(str, ids)) + "）" if ids else ""
-        result[group].append(message + tail)
+        items = result[group]
+        items.insert(0 if first else len(items), message + tail)
 
     get = values.get
     if scenario == "账货不符":
@@ -131,7 +144,8 @@ def diagnose(job):
             note("已证实", "有该车次的出门记录，不能据此认定提货完成。", "exited")
         if get("queued") and (get("exited") or get("picked")):
             note("待核", "排队与实提或过门状态需按车次和时间复核。", "queued", "picked", "exited")
-        note("下一步", "核同一车次的签到、调度、实提和过门记录。")
+        if not (get("arrived") and get("queued")) or get("exited") or get("picked"):
+            note("下一步", "核同一车次的签到、调度、实提和过门记录。")
 
     if get("pending"):
         if get("approvalRequired"):
@@ -163,9 +177,17 @@ def diagnose(job):
             diff = format(delta.copy_abs(), "f")
             state = f"缺 {diff} {unit}" if delta < 0 else "满足本次需求"
             note("已证实", f"所选库存按{label}{state}。", key)
-        if get("lockPresent") or get("frozen") or not STOCK <= values.keys():
+        shortages = [key for key in ("quantity", "weight") if key in values and values[key][2] < 0]
+        if shortages:
+            if get("pending") and get("approvalRequired"):
+                note("已证实", "审核条件尚未满足，本批也无法配齐。即使审核通过，本批缺口仍在。",
+                     "pending", "approvalRequired", *shortages, first=True)
+            note("下一步", "核本单可用的批次、件重和占用范围。", first=True)
+        elif get("lockPresent") or get("frozen") or not STOCK <= values.keys():
             note("下一步", "核本单可用的批次、件重和占用范围。")
-    note("下一步", "核本单当前流程节点和所问操作的前置条件。")
+    if not (get("pending") and get("approvalRequired")):
+        note("下一步", "核本单当前流程节点和所问操作的前置条件。")
+    del result["下一步"][2:]
     return result
 
 

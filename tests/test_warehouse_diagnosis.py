@@ -40,6 +40,50 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("件数满足", str(diagnose(data)))
         self.assertIn("缺 0.1 吨", str(diagnose(data)))
 
+    def test_waiting_vehicle_and_insufficient_coils_are_independent(self):
+        data = example()
+        data["scenario"] = "车到提不出"
+        w = data["sources"][0]["facts"]["weight"]
+        del w["lines"]
+        w.update(total=["47000", "公斤"], covers=["02", "01"])
+        flow = dict(pending=True, approvalRequired=True, arrived=True, queued=True)
+        data["sources"].append(dict(data["sources"][0], tool="wms.queryReportByPage",
+                                    operation="REPORT", facts=flow))
+        out = diagnose(data)
+        self.assertIn("审核条件尚未满足，本批也无法配齐", out["已证实"][0])
+        self.assertIn("缺 1 卷", str(out["已证实"]))
+        self.assertIn("重量满足", str(out["已证实"]))
+        self.assertIn("批次", out["下一步"][0])
+        self.assertNotIn("超时", str(out))
+        self.assertNotIn("审核", str(out["下一步"]))
+        for required in (False, None):
+            if required is None:
+                del flow["approvalRequired"]
+            else:
+                flow["approvalRequired"] = required
+            out = diagnose(data)
+            self.assertIn("缺 1 卷", str(out["已证实"]))
+            self.assertNotIn("审核条件尚未满足", str(out))
+        flow["approvalRequired"] = True
+        data["sources"][0]["facts"]["quantity"]["supply"][0] = "11"
+        self.assertNotIn("无法配齐", str(diagnose(data)))
+
+    def test_weight_total_requires_unique_matching_lines(self):
+        data = example()
+        facts = data["sources"][0]["facts"]
+        w = facts["weight"]
+        del w["lines"]
+        w.update(total=["47", "吨"], covers=["01"])
+        self.assertIn("原行不同", str(diagnose(data)["待核"]))
+        for rows in ([], ["01", "01"], [1, 2], "01"):
+            w["covers"] = rows
+            with self.assertRaises(ValueError):
+                diagnose(data)
+        w["covers"] = ["01", "02"]
+        del facts["quantity"]
+        with self.assertRaises(ValueError):
+            diagnose(data)
+
     def test_mixed_and_partial_evidence(self):
         data = example()
         facts = data["sources"][0]["facts"]

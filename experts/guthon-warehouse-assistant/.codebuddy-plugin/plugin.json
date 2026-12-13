@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
