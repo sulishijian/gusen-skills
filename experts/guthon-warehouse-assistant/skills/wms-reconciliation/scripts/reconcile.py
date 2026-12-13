@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,13 @@ ALIASES = {"卷号": "钢卷号", "入库码单号": "码单号", "入库批号"
            "货主名称": "货主", "仓库名称": "仓库", "COMPANY_NAME": "货主", "WAREHOUSE_NAME": "仓库"}
 KG = {"千克", "公斤", "kg", "KG"}
 TON = {"吨", "t", "T"}
+TOOL = "wms.queryReportByPage"
+PRIVATE_COLUMN = re.compile(
+    r"电话|手机|联系|证件|身份证|护照|驾驶证|车牌|住址|地址|电邮|邮箱|姓名|账号|密码|令牌|银行卡|收款账户|"
+    r"经办人|司机|收货人|提货人|操作员|业务员|制单人|审核人|备注|"
+    r"phone|mobile|contact|email|mailbox|address|identity|idcard|idnumber|passport|licenseplate|"
+    r"account|password|secret|token|bankcard|driver|operator|employee|person|username|remark|"
+    r"^tel$|^telno$|^telnumber$|^name$|cartel$|custtel$|carnum")
 
 
 class ReconciliationError(ValueError):
@@ -39,7 +47,10 @@ def check_scope(data, scope):
             RANGE_ERROR)
 
 
-def check_access(data, scope, export):
+def check_access(data, scope, page_id, export, needed):
+    require(isinstance(data, dict))
+    require(data.get("tool", TOOL) == TOOL and data.get("pageId", page_id) == page_id,
+            "工具或报表来源不一致，暂停对账")
     access = data.get("access", "DETAIL")
     require(access != "SUMMARY", "仅获汇总权限，不能逐行对账")
     require(access == "DETAIL" and data.get("code") != "E_PERMISSION_DENIED",
@@ -51,10 +62,7 @@ def check_access(data, scope, export):
             and not (data.get("coverage") or {}).get("unavailableTypes"),
             "系统明细覆盖不完整，暂停对账")
     check_scope(data, scope)
-
-
-def check_coverage(data, needed):
-    require(data.get("code", "OK") == "OK" and data.get("status") in ("ok", "OK"),
+    require(data.get("code", "OK") == "OK" and data.get("status", "OK") in ("ok", "OK"),
             "明细未完整返回，暂停对账")
     omitted = data.get("omittedColumns", [])
     require(isinstance(omitted, list))
@@ -65,28 +73,43 @@ def check_coverage(data, needed):
                     for k in ("name", "label")), "对账所需字段未返回，暂不计算差额")
 
 
+def safe_mapping(mapping):
+    require(isinstance(mapping, dict) and mapping.keys() <= FIELDS, "请核对字段映射")
+    for target, raw in mapping.items():
+        require(isinstance(raw, str) and raw.strip(), "请核对字段映射")
+        plain = unicodedata.normalize("NFKC", raw).casefold()
+        compact = re.sub(r"[\W_]+", "", plain)
+        known = ALIASES.get(raw, raw)
+        require(compact and not PRIVATE_COLUMN.search(compact)
+                and (known not in FIELDS or known == target)
+                and raw not in SCOPE | {"access", "scope", "pageId", "tool", "status", "code", "exportAllowed"},
+                "敏感列、权限字段或其他业务字段不能改名用于对账")
+
+
 def eligible_rows(job, export=False):
     scope, source = job["scope"], job["system"]
     require(scope.keys() == SCOPE and all(isinstance(x, str) and x.strip() for x in scope.values()))
     require(job.get("customerComplete", True) is True, "客户表未确认完整，暂停对账")
     require(scope == job["customerScope"] == source["scope"], RANGE_ERROR)
-    require(source["tool"] == "wms.queryReportByPage" and "access" in source and "complete" in source)
-    check_access(source, scope, export)
-    require(source.get("status") == "OK", "系统明细查询未成功，暂停对账")
-    require(not export or source.get("exportAllowed") is True, "未核实本次导出权限，不生成文件")
+    require(source.get("tool") == TOOL and "access" in source and "complete" in source)
+    page_id = source.get("pageId")
+    require(isinstance(page_id, str) and page_id and page_id == page_id.strip())
+    safe_mapping(job.get("systemColumns", {}))
+    safe_mapping(job.get("customerColumns", {}))
     needed = set(job["keys"] + job["compare"]) | {"货主", "仓库"} | set(job.get("systemColumns", {}).values())
     needed.update(METRICS[k] for k in job["compare"] if k in METRICS)
-    check_coverage(source, needed)
+    for layer in (job, source):
+        check_access(layer, scope, page_id, export, needed)
+    require(source.get("status") == "OK", "系统明细查询未成功，暂停对账")
+    require(not export or source.get("exportAllowed") is True, "未核实本次导出权限，不生成文件")
     pages = source["pages"]
     seen = set()
-    require(isinstance(source["pageId"], str) and source["pageId"].strip())
     require(isinstance(pages, list) and pages, PAGE_ERROR)
     rows = []
     total = size = None
     for i, page in enumerate(pages, 1):
-        check_access(page, scope, export)
-        require(page["pageId"] == source["pageId"], "分页来源不一致，暂停对账")
-        check_coverage(page, needed)
+        check_access(page, scope, page_id, export, needed)
+        require("pageId" in page and "status" in page, "缺少分页来源或状态，暂停对账")
         number, count, limit = (page.get(k) for k in ("pageNo", "totalCount", "pageSize"))
         require(all(type(x) is int for x in (number, count, limit)) and number == i
                 and count >= 0 and 1 <= limit <= 100, PAGE_ERROR)
@@ -97,7 +120,7 @@ def eligible_rows(job, export=False):
                 and page.get("hasMore", more) is more and isinstance(page.get("rows"), list)
                 and len(page["rows"]) == min(size, total - len(rows)), PAGE_ERROR)
         for row in page["rows"]:
-            check_access(row, scope, export)
+            check_access(row, scope, page_id, export, needed)
         if len(pages) > 1:
             token = hashlib.sha256(json.dumps(page["rows"], sort_keys=True, default=str).encode()).digest()
             require(token not in seen, "分页内容重复，暂停对账")
@@ -108,7 +131,8 @@ def eligible_rows(job, export=False):
 
 
 def field_map(headers, mapping):
-    require(mapping.keys() <= FIELDS and all(k in headers for k in mapping.values()),
+    safe_mapping(mapping)
+    require(all(k in headers for k in mapping.values()),
             "请核对字段映射和原表表头")
     result = {}
     for col in headers:
@@ -323,6 +347,12 @@ def _write_excel(result, path):
         f.write(buf.getvalue())
 
 
+def task_object(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs), "任务含重复字段，无法确认权限或数据范围")
+    return data
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job", type=Path)
@@ -330,7 +360,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
-        job = json.loads(args.job.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+        job = json.loads(args.job.read_text(encoding="utf-8-sig"), parse_float=Decimal,
+                         object_pairs_hook=task_object)
         eligible_rows(job, export=args.output is not None)
         result = reconcile(job, load_customer(args.customer, job), output=args.output)
         print(json.dumps(result["汇总"] if args.output else result, ensure_ascii=False))

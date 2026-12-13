@@ -1,6 +1,8 @@
 """Inspect already authorized report pages locally. No network or state changes."""
 import argparse
 import json
+import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -25,6 +27,12 @@ GAPS = {"dispatch": ("已安排未实提", "实提超安排"), "pickup": ("提�
         "transfer": ("过户预报待执行", "过户量超预报"), "transit": ("调拨到库待核", "实入超实拨")}
 DIMENSIONS = ("project", "account", "org", "warehouse")
 ERRORS = (ValueError, KeyError, TypeError, AttributeError, InvalidOperation, OverflowError)
+DENY = {"DENIED", "FORBIDDEN", "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403"}
+PRIVATE = re.compile(
+    r"手机|电话|证件|身份证|联系方式|地址|备注|司机|车牌|车号|经办人|操作员|姓名|联系人|提货人|密码|令牌|密钥|邮箱|"
+    r"PHONE|MOBILE|CONTACT|TEL(?:EPHONE)?(?:NO|NUM|NUMBER)?$|EMAIL|IDCARD|IDNUMBER|IDNO$|"
+    r"DRIVER|PLATENO|CARNUM|CARNO|REMARK|PASSWORD|TOKEN|SECRET|EMPLOYEE|OPERATOR|ADDRESS")
+MONEY = re.compile(r"金额|应收|单价|价格|费率|MONEY|AMOUNT|PRICE|COST")
 
 
 def require(valid):
@@ -35,6 +43,50 @@ def require(valid):
 def text(value):
     require(isinstance(value, str) and value and value == value.strip())
     return value
+
+
+def safe_field(name, allow_money=False):
+    normalized = "".join(c for c in unicodedata.normalize("NFKC", text(name)).upper() if c.isalnum())
+    require(normalized and not PRIVATE.search(normalized) and (allow_money or not MONEY.search(normalized)))
+
+
+def evidence(data, source):
+    yield data
+    yield source
+    for page in source.get("pages", []):
+        yield page
+        yield from page.get("rows", page.get("items", []))
+
+
+def limits(data, source, scope):
+    # An explicit restriction on a job, page or row overrides old detail on that page.
+    flags = set()
+    for item in evidence(data, source):
+        access = str(item.get("access", "detail")).lower()
+        code, status = (str(item.get(k, "OK")).upper() for k in ("code", "status"))
+        if {access.upper(), code, status} & DENY:
+            return {"无权"}
+        if source["rule"] == "fee" and access != "summary" and "permittedFacts" in item:
+            facts = item["permittedFacts"]
+            if not isinstance(facts, list) or "金额" not in facts:
+                flags.add("仅汇总")
+        if access == "summary":
+            flags.add("仅汇总")
+        elif access == "unavailable":
+            flags.add("未接入")
+        elif access != "detail":
+            flags.add("待核")
+        if (item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items())
+                or item.get("pageId", source.get("pageId")) != source.get("pageId")
+                or item.get("success", True) is not True or item.get("error") or item.get("queryable", True) is not True
+                or code not in ("OK", "SUCCESS", "PARTIAL") or status in ("ERROR", "FAILED", "FAILURE")
+                or ((item is data or item is source) and status not in ("OK", "SUCCESS", "PARTIAL"))
+                or ("tool" in item and not text(item["tool"]).startswith("wms."))):
+            flags.add("待核")
+        if (item.get("complete", True) is not True or item.get("partial") or "PARTIAL" in (status, code)
+                or (item.get("coverage") or {}).get("unavailableTypes")):
+            flags.add("未取齐")
+    return flags
 
 
 def number(value):
@@ -185,6 +237,10 @@ def check_scope(row, columns, scope, verified):
     require(row.get("scope", scope) == scope and row.get("access", "detail") == "detail")
     for dim in DIMENSIONS:
         require(row.get(dim, scope[dim]) == scope[dim])
+        # A caller-supplied alias or filter cannot hide a conflicting native dimension.
+        native = {"warehouse": ("WAREHOUSE_NAME", "QUEUE_WAREHOUSENAME", "仓库", "仓库名称"),
+                  "org": ("ORG_NAME", "机构", "机构名称")}.get(dim, ())
+        require(all(row[n] == scope[dim] for n in native if n in row))
         key = columns.get(dim, dim)
         if key in row:
             require(row[key] == scope[dim])
@@ -228,6 +284,10 @@ def inspect_source(source, scope):
         require(day(source["asOf"]) == date.fromisoformat(scope["end"]))
     keys = source["keys"]
     require(isinstance(keys, list) and keys and all(text(k) for k in keys))
+    for key in keys:
+        safe_field(key)
+    for kind, field in source.get("fields", {}).items():
+        safe_field(field, allow_money=rule == "fee" and kind == "value")
     verified = source.get("filtered", [])
     require(isinstance(verified, list) and set(verified) <= {"warehouse", "org", "date"})
     days = source.get("noticeDays", 0)
@@ -290,31 +350,34 @@ def inspect_reports(data):
     require(set(scope) == {*DIMENSIONS, "start", "end"} and all(text(v) for v in scope.values()))
     require(date.fromisoformat(scope["start"]) <= date.fromisoformat(scope["end"]))
     require(isinstance(data["sources"], list) and data["sources"])
-    reports, used, denied, summary = [], set(), set(), set()
+    reports, used, restrictions = [], set(), {}
     for source in data["sources"]:
-        if not isinstance(source, dict) or source.get("scope") != scope:
+        if not isinstance(source, dict):
             continue
         page_id = source.get("pageId")
         if not isinstance(page_id, str) or not page_id.strip():
             page_id = (source.get("rule"),)
             if not isinstance(page_id[0], str):
                 continue
-        raw = source.get("pages")
-        pages = raw if isinstance(raw, list) else []
-        if any(isinstance(p, dict) and (p.get("access") == "denied" or p.get("code") == "E_PERMISSION_DENIED")
-               for p in [source, *pages]):
-            denied.add(page_id)
-        if any(isinstance(p, dict) and p.get("access") == "summary" for p in [source, *pages]):
-            summary.add(page_id)
+        try:
+            flags = limits(data, source, scope)
+        except ERRORS:
+            flags = {"待核"}
+        restrictions.setdefault(page_id, set()).update(flags)
     for i, source in enumerate(data["sources"], 1):
         try:
-            identifiers = {source.get("pageId"), (source["rule"],)}
-            if identifiers & denied:
-                result = {"status": "无权"}
-            elif identifiers & summary and source.get("access") != "summary":
+            flags = restrictions.get(source.get("pageId"), set()) | restrictions.get((source["rule"],), set())
+            blocked = next((x for x in ("无权", "未接入", "待核") if x in flags), None)
+            if blocked:
+                result = {"status": blocked}
+            elif "仅汇总" in flags and source.get("access") != "summary":
                 result = {"status": "仅汇总"}
             else:
                 result = inspect_source(source, scope)
+                if "未取齐" in flags:
+                    result.pop("exceptionCount", None)
+                    if "alerts" in result:
+                        result["status"] = "未取齐"
             identity = (source["rule"], source.get("pageId"))
             if "alerts" in result:
                 if identity in used:

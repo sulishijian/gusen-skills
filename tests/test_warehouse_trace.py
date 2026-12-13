@@ -99,6 +99,8 @@ class TraceTests(unittest.TestCase):
         data = request(source(root, other))
         self.assertEqual(len(trace(data)["时间线"]), 1)
         data["start"] = {"field": "车牌号", "value": "X"}
+        self.assertEqual(trace(data)["结果"], "未核实")
+        data["sources"][0]["permittedFacts"] = ["车牌号"]
         self.assertEqual(trace(data)["结果"], "起点待选")
         data["sources"][0]["complete"] = False
         data["start"]["value"] = "Y"
@@ -147,6 +149,60 @@ class TraceTests(unittest.TestCase):
             trace(request(dict(page, org="其他机构")))
         with self.assertRaises(ValueError):
             trace(dict(request(page), access="denied"))
+
+    def test_task_and_row_denials_and_provenance(self):
+        item = dict(self.inbound, facts={"金额": "31 元", "经办人": "隐私甲"})
+        page = dict(source(item), permittedFacts=["金额", "经办人"], pageId="P", tool="wms.queryReportByPage")
+        for flags in [dict(access="denied"), dict(account="错人"), dict(org="错误机构"),
+                      dict(queryable=False), dict(status="denied"), dict(status="error"),
+                      dict(code=403), dict(tool="notwms.queryReportByPage")]:
+            for payload in (dict(request(page), **flags), request(dict(page, rows=[dict(item, **flags)]))):
+                with self.subTest(flags=flags), self.assertRaises(ValueError) as exc:
+                    trace(payload)
+                self.assertNotIn("隐私", str(exc.exception))
+        for wrong in ["proxy.wms.queryReportByPage", "WMS.queryReportByPage", "wms.", "wms.x.y"]:
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                trace(request(dict(page, tool=wrong)))
+        with self.assertRaises(ValueError):
+            trace(request(dict(page, rows=[dict(item, pageId="其他")])))
+
+    def test_facts_require_source_and_intersection(self):
+        item = dict(self.inbound, facts={"金额": "31 元", "经办人": "隐私甲", "重量": "3 吨"})
+        page = dict(source(item), permittedFacts=["金额", "经办人"])
+        data = dict(request(page), permittedFacts=["金额"])
+        self.assertEqual(trace(data)["时间线"][0]["金额"], "31 元")
+        for grants in ([], ["经办人"]):
+            item["permittedFacts"] = grants
+            visible = trace(data)["时间线"][0]
+            self.assertEqual(visible["重量"], "3 吨")
+            self.assertNotIn("经办人", visible)
+            self.assertNotIn("金额", visible)
+        del page["permittedFacts"]
+        self.assertNotIn("经办人", trace(request(page))["时间线"][0])
+        page["permittedFacts"] = {"经办人": False}
+        with self.assertRaises(ValueError):
+            trace(request(page))
+
+    def test_same_page_downgrade_supersedes_older_name(self):
+        page = dict(source(dict(self.inbound, facts={"金额":"31 元"})), pageId="P", permittedFacts=["金额"])
+        restricted = dict(source(), pageId="P", name="改名后", permittedFacts=[])
+        for sources in [(page, restricted), (restricted, page)]:
+            self.assertNotIn("金额", trace(request(*sources))["时间线"][0])
+
+    def test_private_keys_cannot_confirm_membership(self):
+        for field in ("客户", "货主", "车牌号"):
+            item = event("入库", "秘密单", 1, key=field, value="X")
+            page = dict(source(item), permittedFacts=[])
+            data = dict(request(page), start={"field": field, "value": "X"})
+            match = trace(data)
+            self.assertEqual(match["结果"], "未核实")
+            self.assertNotIn("秘密单", str(match))
+            self.assertEqual(match, trace(dict(data, start={"field": field, "value": "other"})))
+            page["permittedFacts"] = [field]
+            self.assertEqual(len(trace(data)["时间线"]), 1)
+            self.assertEqual(trace(dict(data, permittedFacts=[])), match)
+            item["permittedFacts"] = []
+            self.assertEqual(trace(data), match)
 
     def test_stale_sources_and_scope_do_not_leak(self):
         page = source(dict(self.inbound, facts={"货主": "秘密"}))

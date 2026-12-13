@@ -104,6 +104,67 @@ class InspectionTests(unittest.TestCase):
         self.assertTrue(all(r["status"] == "无权" for r in result))
         self.assertNotIn("0001", json.dumps(result))
 
+    def test_nested_denial_and_failed_metadata_override_old_detail(self):
+        for where in ("job", "source", "page", "row"):
+            for flag in (dict(access="summary"), dict(access="DENIED"), dict(code=403),
+                         dict(code="E_PERMISSION_DENIED"), dict(status="denied"), dict(status="error"),
+                         dict(queryable=False), dict(success=False), dict(account="another"),
+                         dict(tool="other.service")):
+                with self.subTest(where=where, flag=flag):
+                    data = deepcopy(self.data)
+                    current = data["sources"][0]
+                    page = current["pages"][0]
+                    data["sources"].append(deepcopy(self.source))
+                    target = dict(job=data, source=current, page=page, row=page["rows"][0])[where]
+                    target.update(flag)
+                    results = inspect_reports(data)
+                    self.assertNotIn("0001", json.dumps(results))
+                    self.assertFalse(any("alerts" in result for result in results))
+
+    def test_nested_partial_does_not_claim_complete(self):
+        for target in [self.data, self.source, self.page, self.row]:
+            target["complete"] = False
+            self.assertEqual(self.result()["status"], "未取齐")
+            del target["complete"]
+        self.data["partial"] = True
+        self.source.update(access="summary", complete=True, pages=[], exceptionCount=6)
+        self.assertNotIn("exceptionCount", self.result())
+
+    def test_explicit_mapping_does_not_hide_scope(self):
+        self.source.update(filtered=["warehouse", "org"], fields=dict(warehouse="W", org="O"))
+        self.assertTrue(self.result()["alerts"])
+        for key in ["WAREHOUSE_NAME", "ORG_NAME", "仓库名称"]:
+            before = self.row.copy()
+            self.row[key] = "其他"
+            self.assertNotIn("alerts", self.result())
+            self.row = self.page["rows"][0] = before
+
+    def test_no_personal_or_fee_columns_as_keys_or_units(self):
+        for key in ("PHONE", "车牌号码", "司机姓名", "ID_CARD", "DATAS_DETAIL_INMONEY", "电子邮箱",
+                    "ＭＯＢＩＬＥ", "提货人", "CUSTOMER_CONTACT", "经办人"):
+            self.row[key] = "不应返回"
+            self.source["keys"] = ["BILL", key]
+            self.assertNotIn("alerts", self.result())
+            self.source.update(keys=["BILL"], fields={"qtyUnit": key})
+            self.assertNotIn("alerts", self.result())
+            del self.source["fields"]
+
+    def test_independent_source_stays_visible(self):
+        restricted = dict(self.source, pageId="other", access="denied", pages=[])
+        self.data["sources"].append(restricted)
+        results = inspect_reports(self.data)
+        self.assertTrue(results[0]["alerts"])
+        self.assertEqual(results[1]["status"], "无权")
+
+    def test_fee_field_restriction_is_not_overridden_by_detail(self):
+        self.source.update(rule="fee", fields=dict(date="OCONSIGN_DATE"), currency="元",
+                           permittedFacts=["金额"])
+        self.row["DATAS_DETAIL_INMONEY"] = "327.52"
+        self.assertEqual(self.findings()[0]["value"], "327.52")
+        self.row["permittedFacts"] = []
+        self.assertNotIn("327.52", json.dumps(self.result()))
+        self.assertNotIn("alerts", self.result())
+
     def test_paging_and_same_bill(self):
         self.page.update(totalCount=2, hasMore=True)
         self.assertEqual(self.result()["status"], "未取齐")

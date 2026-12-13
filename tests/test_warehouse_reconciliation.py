@@ -63,20 +63,68 @@ class ReconciliationTests(unittest.TestCase):
                 reconcile(job, [row("001")])
 
     def test_nested_access_and_scope(self):
-        for level in ("source", "page", "row"):
+        for level in ("job", "source", "page", "row"):
             for change in ({"org": "不同"}, {"account": "不同"}, {"warehouse": "不同"},
                            {"scope": dict(task()["scope"], asOf="昨天")}, {"access": "DENIED"},
+                           {"access": "SUMMARY"}, {"status":"error"}, {"code":"403"}, {"code":403},
+                           {"tool": "proxy.wms.queryReportByPage"},
                            {"success": False}, {"queryable": False}, {"partial": True}, {"complete": False}):
                 job = task(row("隐私单号"))
                 source = job["system"]
                 page = source["pages"][0]
-                target = {"source": source, "page": page, "row": page["rows"][0]}[level]
+                target = {"job":job, "source": source, "page": page, "row": page["rows"][0]}[level]
                 target.update(change)
                 with self.subTest(level=level, change=change), self.assertRaises(ValueError) as error:
                     reconcile(job, [row("001")])
                 self.assertNotIn("隐私单号", str(error.exception))
         with self.assertRaisesRegex(ValueError, "客户表"):
             reconcile(dict(task(row("001")), customerComplete=False), [row("001")])
+
+    def test_no_export_on_conflicting_scope_or_negative_authorization(self):
+        job = task(row("001"))
+        source = job["system"]
+        source["exportAllowed"] = True
+        page = source["pages"][0]
+        record = page["rows"][0]
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "差异.xlsx"
+            for layer in (job, page, record):
+                for field, value in (("pageId","其他"), ("exportAllowed", False), ("account", "其他"),
+                                     ("code", "403"), ("status", "error"), ("complete",False),
+                                     ("access","DENIED"), ("tool","other.query")):
+                    original = layer.copy()
+                    layer[field] = value
+                    with self.subTest(field=field), self.assertRaises(ValueError):
+                        reconcile(job, [row("A")], output=dest)
+                    self.assertFalse(dest.exists())
+                    layer.clear()
+                    layer.update(original)
+            del source["exportAllowed"]
+            job["exportAllowed"] = True
+            with self.assertRaises(ValueError):
+                reconcile(job, [row("A")], output=dest)
+            self.assertFalse(dest.exists())
+
+    def test_sensitive_fields_are_never_mapped(self):
+        for name in ("手机号", "客户电话", "证件号码", "ＭＯＢＩＬＥ", "CONTACT_NAME",
+                     "e-mail", "P.h_O ne", "EMPLOYEE_NAME", "司机姓名", "车牌号", "account", "货主"):
+            for mapping in ("systemColumns", "customerColumns"):
+                for field in ("钢卷号", "材质", "重量单位"):
+                    r = dict(row("S"), **{name: "隐私文本"})
+                    job = task(r)
+                    job[mapping] = {field: name}
+                    with self.subTest(name=name, mapping=mapping, field=field), self.assertRaises(ValueError) as exc:
+                        reconcile(job, [r])
+                    self.assertNotIn("隐私文本", str(exc.exception))
+        job = task(dict(row("A"), GOODS_CODEBILL="00012"))
+        job["keys"] = ["码单号"]
+        job["systemColumns"] = {"码单号": "GOODS_CODEBILL"}
+        result = reconcile(job, [dict(row("A"), 入库码单号="00012")])
+        self.assertEqual(result["汇总"]["一致"], 1)
+
+    def test_duplicate_authorization_is_not_last_write_wins(self):
+        with self.assertRaises(ValueError):
+            json.loads('{"system":{"access":"DENIED","access":"DETAIL"}}', object_pairs_hook=mod["task_object"])
 
     def test_static_failure_reasons(self):
         cases = [("汇总", {"access": "SUMMARY"}), ("权限", {"access": "DENIED"}),

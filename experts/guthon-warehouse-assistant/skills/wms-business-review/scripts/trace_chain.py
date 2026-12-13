@@ -1,6 +1,7 @@
 """Connect previously authorized warehouse evidence. No I/O except the supplied file and stdout."""
 import argparse
 import json
+import re
 from collections import defaultdict, deque
 from datetime import datetime
 from graphlib import CycleError, TopologicalSorter
@@ -12,6 +13,8 @@ FIELDS = {"卷号", "炉批号", "入库批号", "码单号", "原始入库码�
 LINKS = {"来源行", "上级行", "原始入库行", "库存行", "发货行", "提单行", "调拨行", "拆并行", "冲销原行"}
 STRONG = {"卷号", "码单号", "原始入库码单号", "库存码单号"}
 DISPLAY = {"数量", "重量", "库位", "原库位", "新库位", "原货主", "新货主", "货主", "经办人", "金额"}
+PRIVATE_KEYS = {"货主", "客户", "车牌号"}
+PRIVATE = PRIVATE_KEYS | {"金额", "经办人", "原货主", "新货主"}
 BLOCKED = {"denied": "无权", "summary": "仅汇总", "unavailable": "未接入", "failed": "查询失败"}
 
 
@@ -39,16 +42,35 @@ def clock(value):
     return point.isoformat(sep=" ")
 
 
-def source_rights(source):
-    status, code = (str(source.get(k, "OK")).upper() for k in ("status", "code"))
-    if code in ("E_PERMISSION_DENIED", "FORBIDDEN", "403") or status in ("DENIED", "FORBIDDEN"):
+def check_scope(item, scope):
+    if (item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items())
+            or "tool" in item and not re.fullmatch(r"wms\.[A-Za-z][A-Za-z0-9_]*", label(item["tool"]))):
+        raise ValueError("范围或工具不符，须按当前身份重新核实")
+
+
+def rights(item, default_access=None, *, row=False):
+    # Row.status normally describes business state; transport errors still take precedence.
+    status, code = (str(item.get(k, "OK")).strip().upper() for k in ("status", "code"))
+    denied = {"E_PERMISSION_DENIED", "PERMISSION_DENIED", "FORBIDDEN", "DENIED", "403", "401", "无权", "无权限", "权限不足"}
+    if {status, code} & denied:
         return "denied", False
-    if (source.get("error") or {status, code} - {"OK", "SUCCESS", "PARTIAL"}
-            or source.get("success", True) is not True or source.get("queryable", True) is not True):
+    if (item.get("error") or code not in ("OK", "SUCCESS", "PARTIAL")
+            or (not row and status not in ("OK", "SUCCESS", "PARTIAL"))
+            or status in ("ERROR", "FAILED", "FAIL", "UNAUTHORIZED", "查询失败", "仅汇总", "SUMMARY")
+            or item.get("success", True) is not True or item.get("queryable", True) is not True):
         return "failed", False
-    complete = (source.get("complete") is True and "PARTIAL" not in (status, code)
-                and not source.get("partial") and not (source.get("coverage") or {}).get("unavailableTypes"))
-    return source["access"], complete
+    complete = (item.get("complete", default_access is not None) is True and "PARTIAL" not in (status, code)
+                and not item.get("partial") and not (item.get("coverage") or {}).get("unavailableTypes"))
+    return item.get("access", default_access), complete
+
+
+def grants(item, limit, *, source=False):
+    if "permittedFacts" not in item:
+        return set() if source else limit
+    requested = item["permittedFacts"]
+    if not isinstance(requested, list) or not all(isinstance(f, str) for f in requested):
+        raise ValueError("敏感字段授权格式不明")
+    return limit.intersection(requested)
 
 
 def source_ids(warehouse, source):
@@ -83,24 +105,30 @@ def read_sources(data):
     scope = data["scope"]
     for key in ("project", "account", "org", "warehouse"):
         label(scope[key])
-    if (data.get("access", "detail") != "detail" or data.get("success", True) is not True
-            or data.get("error") or data.get("code", "OK") not in ("OK", "ok")):
+    check_scope(data, scope)
+    access, task_complete = rights(data, "detail")
+    if access != "detail":
         raise ValueError("追踪任务未获授权或读取失败")
+    task_grants = grants(data, PRIVATE)
+    start_field = data["start"]["field"]
     others = data.get("otherWarehouses", [])
     if not isinstance(others, list):
         raise ValueError("须逐库确认调拨范围")
     allowed = {scope["warehouse"], *map(label, others)}
     events, refs, gaps = {}, set(), set()
+    if not task_complete:
+        gaps.add("分页或覆盖未核实")
     pending, skipped, incomplete, limited = [], set(), set(), set()
+    masks = {}
     if not isinstance(data["sources"], list) or not data["sources"]:
         raise ValueError("缺少已核实的取数范围")
     for source in data["sources"]:
         current = source["scope"]
         warehouse = current["warehouse"]
-        if (warehouse not in allowed or current != dict(scope, warehouse=warehouse)
-                or any(k in source and source[k] != v for k, v in current.items())):
+        if warehouse not in allowed or current != dict(scope, warehouse=warehouse):
             raise ValueError("范围变化，须按当前身份重新核实")
-        access, complete = source_rights(source)
+        check_scope(source, current)
+        access, complete = rights(source)
         ids = source_ids(warehouse, source)
         if access in BLOCKED:
             gaps.add(BLOCKED[access])
@@ -111,6 +139,10 @@ def read_sources(data):
         if access == "header":
             gaps.add("仅单头")
             limited.update(ids)
+        else:
+            available = grants(source, task_grants, source=True)
+            for ref in ids:
+                masks[ref] = masks.get(ref, task_grants) & available
         if not complete:
             gaps.add("分页或覆盖未核实")
             incomplete.update(ids)
@@ -125,21 +157,27 @@ def read_sources(data):
         if limited & ids and not header:
             continue
         name = label(source["name"])
+        allowed_fields = set() if header else set.intersection(*(masks[ref] for ref in ids))
+        if start_field in PRIVATE_KEYS - allowed_fields:
+            gaps.add("起点字段权限未核实")
         if not isinstance(source["rows"], list):
             raise ValueError("缺少授权行")
         for row in source["rows"]:
             uid = identity(row["id"], header)
-            if (uid[0] != warehouse or row.get("scope", source["scope"]) != source["scope"]
-                    or any(k in row and row[k] != v for k, v in source["scope"].items())):
+            check_scope(row, source["scope"])
+            if (uid[0] != warehouse or ("pageId" in row and row["pageId"] != source.get("pageId"))
+                    or ("tool" in row and "tool" in source and row["tool"] != source["tool"])):
                 raise ValueError("行与取数范围不一致")
-            if (row.get("access", source["access"]) != source["access"]
-                    or row.get("code", "OK") not in ("OK", "ok", "SUCCESS")
-                    or row.get("success", True) is not True or row.get("error")):
+            row_access, row_complete = rights(row, source["access"], row=True)
+            if row_access != source["access"]:
                 raise ValueError("行权限或读取状态异常")
-            keys = {} if header else {k: label(v) for k, v in row.get("keys", {}).items() if k in FIELDS}
-            sensitive = {"金额", "经办人", "原货主", "新货主", "货主"}
-            permitted = DISPLAY - sensitive | (sensitive & set(source.get("permittedFacts", [])))
-            facts = {} if header else {k: label(v) for k, v in row.get("facts", {}).items() if k in permitted}
+            if not row_complete:
+                gaps.add("分页或覆盖未核实")
+            hidden = PRIVATE - grants(row, allowed_fields)
+            if start_field in PRIVATE_KEYS and start_field in hidden:
+                gaps.add("起点字段权限未核实")
+            keys = {} if header else {k: label(v) for k, v in row.get("keys", {}).items() if k in FIELDS - hidden}
+            facts = {} if header else {k: label(v) for k, v in row.get("facts", {}).items() if k in DISPLAY - hidden}
             event = {"标识": list(uid), "来源": name, "时间": clock(row.get("at")),
                      "口径": label(source["basis"]), "状态": label(row.get("status", "待核")), **facts}
             if uid in events and events[uid] != (keys, event):
@@ -147,7 +185,7 @@ def read_sources(data):
             events[uid] = keys, event
             if header:
                 continue
-            if ids & incomplete:
+            if not task_complete or not row_complete or ids & incomplete:
                 partial_rows.add(uid)
             pending.extend((uid, link) for link in row.get("links", []))
             for ref in row.get("parents", []):
