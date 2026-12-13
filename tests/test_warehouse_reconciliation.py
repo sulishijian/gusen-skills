@@ -28,6 +28,23 @@ def task(*items):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_shift_handover_and_downgrade(self):
+        client = [row("0017", "1200", "千克"), row("17", "2"), row("0088", "3")]
+        job = task(row("0017"), row("17", "1.9"), row("0088", "1.5"), row("0088", "1.5"))
+        job["compare"] = ["重量"]
+        report = reconcile(job, client)
+        self.assertEqual(report["汇总"]["一致"], 1)
+        self.assertEqual([(r["钢卷号"], r["结论"]) for r in report["差异"]],
+                         [("17", "有差异"), ("0088", "重复待核")])
+        self.assertIn("-0.1 吨", report["差异"][0]["差异或待核原因"])
+        self.assertIn("暂不合计", report["汇总"]["系统合计"])
+        # The current restriction overrides the previously valid detail source.
+        job["access"] = "SUMMARY"
+        with self.assertRaisesRegex(ValueError, "仅获汇总权限") as error:
+            reconcile(job, client)
+        for secret in ("17", "0088", "0.1"):
+            self.assertNotIn(secret, str(error.exception))
+
     def test_exact_identity_decimal_order_and_units(self):
         client = [row("001", "1200", "千克"), row("AB"), row("1"), row("Q")]
         job = task(row("1", "1.201"), row("001"), row("ab"), dict(row("Q"), 材质="B"))
