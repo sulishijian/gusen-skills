@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
@@ -12,6 +12,8 @@
     "./skills/wms-stock-query",
     "./skills/wms-report-query",
     "./skills/wms-batch-query",
+    "./skills/wms-exception-inspection",
+    "./skills/wms-reconciliation",
     "./skills/wms-pickup-stock-check",
     "./skills/wms-business-review",
     "./skills/wms-inbound-checklist",
@@ -33,8 +35,8 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "批量查单，按原顺序标出同号和待核项。还能查库存、逐行核对提单、追踪钢卷、识别原单、整理录单草稿和统计仓库业务趋势。",
-    "en": "Check stock and bills, trace coils, reconcile pickups, extract documents, prepare orders and chart warehouse activity."
+    "zh": "按权限巡检异常、核对客户账表，沿单号、批次和钢卷追踪业务。还能查库存、批量查单、核提单、识别原单、整理录单草稿和统计业务趋势。",
+    "en": "Inspect warehouse exceptions, reconcile customer files and trace transactions. Check stock, find bills, review pickups, read documents and chart activity."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",

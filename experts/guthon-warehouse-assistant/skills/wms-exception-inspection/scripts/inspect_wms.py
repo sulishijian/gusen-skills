@@ -1,0 +1,336 @@
+"""Inspect already authorized report pages locally. No network or state changes."""
+import argparse
+import json
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, localcontext
+from pathlib import Path
+
+# Optional templates apply only after the caller confirms current Schema and meanings.
+TEMPLATES = {
+    "stock": ("SNAPSHOT_DATE", "GOODS_NUM", "GOODS_WEIGHT"),
+    "warning": ("MESSAGE_DATE", "HAND_STATE_STR"),
+    "receiving": ("RECEIVING_DATE", "ENTER_STATUSSTR"),
+    "dispatch": ("OCONSIGN_DATE", "OCONSIGN_DETAIL_NNUM", "OCONSIGN_DETAIL_NWEIGHT"),
+    "pickup": ("OFORECAST_DATE", "OFORECAST_DETAIL_OUTNUM", "OFORECAST_DETAIL_OUTWEIGHT"),
+    "count": ("INVENTOR_DATE", "HAND_NUM", "HAND_WEIGHT"),
+    "ledger": ("RECONCILIATION_DATE", "DIFFER_NUM", "DIFFER_WEIGHT"),
+    "transfer": ("TFORECAST_DATE", "TFORECAST_DETAIL_ONUM", "TFORECAST_DETAIL_OWEIGHT"),
+    "transit": ("ALLOTOUT_DATE", "ALLOTOUT_DETAIL_NUM", "ALLOTOUT_DETAIL_WEIGHT"),
+    "vehicle": ("APPOINTMENT_DATE", "QUEUE_STATE_STR"),
+    "fee": ("FEE_DATE", "DATAS_DETAIL_INMONEY"),
+    "approval": ("BILL_DATE", "DATA_OPTSTATE"),
+}
+STATE = {"warning": "预警待处理", "receiving": "收货待入库", "vehicle": "车辆待调度", "approval": "待审核"}
+GAPS = {"dispatch": ("已安排未实提", "实提超安排"), "pickup": ("提单未提完", "实提超需求"),
+        "transfer": ("过户预报待执行", "过户量超预报"), "transit": ("调拨到库待核", "实入超实拨")}
+DIMENSIONS = ("project", "account", "org", "warehouse")
+ERRORS = (ValueError, KeyError, TypeError, AttributeError, InvalidOperation, OverflowError)
+
+
+def require(valid):
+    if not valid:
+        raise ValueError("缺少有效证据")
+
+
+def text(value):
+    require(isinstance(value, str) and value and value == value.strip())
+    return value
+
+
+def number(value):
+    result = Decimal(str(value))
+    require(result.is_finite() and len(result.as_tuple().digits) <= 38 and -38 <= result.as_tuple().exponent <= 38)
+    return result
+
+
+def day(value):
+    stamp = datetime.fromisoformat(text(value))
+    require(stamp.tzinfo is None)
+    return stamp.date()
+
+
+def page_number(value):
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    require(type(value) is int)
+    return value
+
+
+def fields_for(source):
+    rule = source["rule"]
+    stamp, *values = TEMPLATES[rule]
+    columns = dict(date=stamp, warehouse="WAREHOUSE_NAME", org="ORG_NAME", expiry="VALIDITY_DATE", differences="DIFFER_COUNT",
+                   qtyUnit="PARTSNAME_NUMUNIT", weightUnit="PARTSNAME_WEIGHTUNIT")
+    columns.update(zip(("qty", "weight") if len(values) == 2 else ("value",), values))
+    if rule in ("pickup", "transfer"):
+        columns.update(planQty="GOODS_NUM", planWeight="GOODS_WEIGHT")
+    if rule == "stock":
+        columns.update(qtyFree="GOODS_SUPPLYNUM", weightFree="GOODS_SUPPLYWEIGHT",
+                       qtyLock="GOODS_SLOCKNUM", weightLock="GOODS_SLOCKWEIGHT")
+    if rule == "vehicle":
+        columns["warehouse"] = "QUEUE_WAREHOUSENAME"
+    if rule == "transit":
+        columns.update(inQty="actualInboundQty", inWeight="actualInboundWeight",
+                       inQtyUnit="actualInboundQtyUnit", inWeightUnit="actualInboundWeightUnit")
+    columns.update(source.get("fields", {}))
+    return columns
+
+
+def inspect_metric(rule, get, kind):
+    value = number(get(kind))
+    if rule == "stock":
+        results = []
+        unit = text(get(kind + "Unit"))
+        free, locked = number(get(kind + "Free")), number(get(kind + "Lock"))
+        for label, current in (("实物", value), ("可供", free), ("总锁定", locked)):
+            if current < 0 or (value >= 0 and current > value):
+                issue = label + ("为负待核" if current < 0 else "超实物待核")
+                results.append({"issue": issue, "metric": kind, "value": str(current),
+                                "physical": str(value), "unit": unit})
+        return results
+    if rule in ("pickup", "transfer", "transit"):
+        with localcontext() as ctx:
+            ctx.prec = 120
+            if rule == "transit":
+                prefix = "in" + kind.title()
+                planned, actual = value, number(get(prefix))
+                measured, target = text(get(prefix + "Unit")), text(get(kind + "Unit"))
+                if measured != target:
+                    kilograms = {"吨": 1000, "t": 1000, "T": 1000, "千克": 1, "公斤": 1, "kg": 1, "KG": 1}
+                    require(kind == "weight" and measured in kilograms and target in kilograms)
+                    actual = actual * kilograms[measured] / kilograms[target]
+            else:
+                planned, actual = number(get("plan" + kind.title())), value
+            require(planned >= 0 and actual >= 0)
+            value = planned - actual
+    if not value:
+        return []
+    if rule in GAPS:
+        issue = GAPS[rule][value < 0]
+    else:
+        issue = "盘点差异" if rule == "count" else "库存台账差异"
+    item = {"issue": issue, "metric": kind, "value": str(value)}
+    if rule != "ledger":
+        item["unit"] = text(get(kind + "Unit"))
+    return [item]
+
+
+def inspect_row(source, get, end, missing=None):
+    if missing is None:
+        missing = []
+    rule = source["rule"]
+    if rule in STATE:
+        state = text(get("value"))
+        waiting, done = source["pending"], source["clear"]
+        require(isinstance(waiting, list) and isinstance(done, list) and not set(waiting).intersection(done))
+        require(state in waiting or state in done)
+        return [{"issue": STATE[rule]}] if state in waiting else []
+    if rule == "fee":
+        value = number(get("value"))
+        return [{"issue": "未收费金额待核", "value": str(value),
+                 "unit": text(source["currency"])}] if value else []
+    results = []
+    for kind in ("qty", "weight"):
+        try:
+            results.extend(inspect_metric(rule, get, kind))
+        except ERRORS:
+            missing.append(kind)
+    if rule == "ledger":
+        try:
+            discrepancies = page_number(get("differences"))
+            require(discrepancies >= 0)
+            if discrepancies:
+                results.append({"issue": "台账明细差异待核", "value": discrepancies, "unit": "条"})
+        except ERRORS:
+            missing.append("differences")
+    if rule == "pickup" and any(Decimal(item["value"]) > 0 for item in results):
+        try:
+            remaining = (day(get("expiry")) - end).days
+            if remaining <= source.get("noticeDays", 0):
+                results.append({"issue": "提单已过期" if remaining < 0 else "提单今日到期" if remaining == 0
+                                else "提单临期", "remainingDays": remaining})
+        except ERRORS:
+            missing.append("expiry")
+    return results
+
+
+def get_pages(source, scope):
+    seen, signature = {}, None
+    incomplete = (source.get("complete", True) is not True or bool(source.get("partial"))
+                  or bool((source.get("coverage") or {}).get("unavailableTypes")))
+    for page in source["pages"]:
+        require(page.get("scope", scope) == scope and page.get("pageId", source["pageId"]) == source["pageId"])
+        require(all(page.get(k, v) == v for k, v in scope.items()))
+        require(page.get("status", "ok") == "ok" and page.get("code", "OK") in ("OK", "PARTIAL"))
+        require(page.get("access", "detail") == "detail" and page.get("queryable", True) is True)
+        require(page.get("success", True) is True and not page.get("error"))
+        incomplete |= (page.get("code") == "PARTIAL" or bool(page.get("coverage", {}).get("unavailableTypes"))
+                       or bool(page.get("partial")) or page.get("complete") is False)
+        info = page.get("pagination", page)
+        no, size, count = (page_number(info[key]) for key in ("pageNo", "pageSize", "totalCount"))
+        require(no > 0 and size > 0 and count >= 0)
+        require(signature is None or signature == (size, count))
+        signature = size, count
+        n = max(1, (count + size - 1) // size)
+        rows = page.get("rows", page.get("items"))
+        require(no <= n and isinstance(rows, list) and len(rows) == min(size, count - size * (no - 1)))
+        require(info.get("hasMore", no < n) is (no < n))
+        require(no not in seen or rows == seen[no])
+        seen[no] = rows
+    require(seen)
+    return seen, incomplete or len(seen) != n
+
+
+def check_scope(row, columns, scope, verified):
+    require(row.get("scope", scope) == scope and row.get("access", "detail") == "detail")
+    for dim in DIMENSIONS:
+        require(row.get(dim, scope[dim]) == scope[dim])
+        key = columns.get(dim, dim)
+        if key in row:
+            require(row[key] == scope[dim])
+        elif dim in ("warehouse", "org"):
+            require(dim in verified)
+    key = columns["date"]
+    if key in row:
+        require(date.fromisoformat(scope["start"]) <= day(row[key]) <= date.fromisoformat(scope["end"]))
+    else:
+        require("date" in verified)
+
+
+def inspect_source(source, scope):
+    rule = source["rule"]
+    require(rule in TEMPLATES and source["scope"] == scope)
+    for dim in scope:
+        require(source.get(dim, scope[dim]) == scope[dim])
+    access = source["access"]
+    if access == "denied":
+        return {"status": "无权"}
+    if access == "unavailable":
+        return {"status": "未接入"}
+    require(source.get("success", True) is True and not source.get("error")
+            and source.get("queryable", True) is True)
+    if "tool" in source:
+        require(text(source["tool"]).startswith("wms."))
+    if access == "summary":
+        result = {"status": "仅汇总"}
+        count = source.get("exceptionCount")
+        if (type(count) is int and count >= 0 and source.get("complete") is True
+                and not source.get("pages") and source.get("status", "ok") == "ok"
+                and not source.get("partial") and not (source.get("coverage") or {}).get("unavailableTypes")
+                and source.get("code", "OK") == "OK"):
+            result["exceptionCount"] = count
+        return result
+    require(access == "detail" and source.get("effective") is True and source.get("code", "OK") == "OK"
+            and source.get("status", "ok") == "ok")
+    text(source["pageId"])
+    if rule == "stock":
+        # 库存记录的入库日不能用作余额快照日。
+        require(day(source["asOf"]) == date.fromisoformat(scope["end"]))
+    keys = source["keys"]
+    require(isinstance(keys, list) and keys and all(text(k) for k in keys))
+    verified = source.get("filtered", [])
+    require(isinstance(verified, list) and set(verified) <= {"warehouse", "org", "date"})
+    days = source.get("noticeDays", 0)
+    require(type(days) is int and days >= 0)
+    columns = fields_for(source)
+    if rule == "stock":
+        verified = [*verified, "date"]
+    pages, partial = get_pages(source, scope)
+    by_key, alerts, unknown = {}, [], 0
+    end = date.fromisoformat(scope["end"])
+    for page_no in sorted(pages):
+        for row in pages[page_no]:
+            # A mismatched dimension invalidates the whole source, including prior hits.
+            check_scope(row, columns, scope, verified)
+            if rule == "stock":
+                for field in {"SNAPSHOT_DATE", columns["date"]} & row.keys():
+                    actual, expected = row[field], source["asOf"]
+                    require(day(actual) == end)
+                    if min(len(actual), len(expected)) > 10:
+                        require(datetime.fromisoformat(actual) == datetime.fromisoformat(expected))
+            try:
+                key = tuple(row[k] if type(row[k]) is int else text(row[k]) for k in keys)
+            except ERRORS:
+                unknown += 1
+                continue
+            if key in by_key:
+                partial = True
+                if row != by_key[key]:
+                    by_key[key] = None
+            else:
+                by_key[key] = row
+    omitted = {x.get("name") if isinstance(x, dict) else x for page in source["pages"]
+               for x in page.get("omittedColumns", [])}
+    require(not omitted.intersection(keys))
+    if omitted.intersection(columns.values()):
+        partial = True
+    for key, row in by_key.items():
+        try:
+            require(row is not None)
+            def value(field):
+                require(columns[field] not in omitted)
+                return row[columns[field]]
+            missing = []
+            findings = inspect_row(source, value, end, missing)
+            if missing:
+                unknown += 1
+            if findings:
+                alert = {"key": list(key), "findings": findings}
+                if missing:
+                    alert["unverified"] = missing
+                alerts.append(alert)
+        except ERRORS:
+            unknown += 1
+    return {"status": "未取齐" if partial else "待核" if unknown else "已查全", "alerts": alerts,
+            "unresolved": unknown}
+
+
+def inspect_reports(data):
+    scope = data["scope"]
+    require(set(scope) == {*DIMENSIONS, "start", "end"} and all(text(v) for v in scope.values()))
+    require(date.fromisoformat(scope["start"]) <= date.fromisoformat(scope["end"]))
+    require(isinstance(data["sources"], list) and data["sources"])
+    reports, used, denied, summary = [], set(), set(), set()
+    for source in data["sources"]:
+        if not isinstance(source, dict) or source.get("scope") != scope:
+            continue
+        page_id = source.get("pageId")
+        if not isinstance(page_id, str) or not page_id.strip():
+            page_id = (source.get("rule"),)
+            if not isinstance(page_id[0], str):
+                continue
+        raw = source.get("pages")
+        pages = raw if isinstance(raw, list) else []
+        if any(isinstance(p, dict) and (p.get("access") == "denied" or p.get("code") == "E_PERMISSION_DENIED")
+               for p in [source, *pages]):
+            denied.add(page_id)
+        if any(isinstance(p, dict) and p.get("access") == "summary" for p in [source, *pages]):
+            summary.add(page_id)
+    for i, source in enumerate(data["sources"], 1):
+        try:
+            identifiers = {source.get("pageId"), (source["rule"],)}
+            if identifiers & denied:
+                result = {"status": "无权"}
+            elif identifiers & summary and source.get("access") != "summary":
+                result = {"status": "仅汇总"}
+            else:
+                result = inspect_source(source, scope)
+            identity = (source["rule"], source.get("pageId"))
+            if "alerts" in result:
+                if identity in used:
+                    result = {"status": "重复来源待核"}
+                used.add(identity)
+        except ERRORS:
+            result = {"status": "待核"}
+        reports.append({"source": i, **result})
+    return reports
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("input", type=Path)
+    try:
+        payload = json.loads(cli.parse_args().input.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+        print(json.dumps(inspect_reports(payload), ensure_ascii=False))
+    except ERRORS + (OSError,):
+        cli.error("核对输入范围、数据结构和来源授权")

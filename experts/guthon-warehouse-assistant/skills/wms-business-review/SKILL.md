@@ -1,6 +1,6 @@
 ---
 name: wms-business-review
-description: 拆分物资描述、按卷追单，核对收发、过户、库内差异、费用和收发存，解释按钮及当前员工操作权限。
+description: 从卷号、码单、批号、单据、车牌或客户追踪全业务链，拆分物资描述，核对收发、过户、库内差异、费用和收发存，解释按钮和当前员工操作权限。
 ---
 
 # 仓储业务核对
@@ -8,7 +8,7 @@ description: 拆分物资描述、按卷追单，核对收发、过户、库内�
 已有证据足够就直接答。查系统以当前账号可见目录、Schema 和适用项目、货主、业务时点的约定为准。只读对应说明。
 
 - 连写或批量物资用[物资拆分](references/物资描述拆分.md)。查库存带原文和已核字段，提单逐行配货用 `wms-pickup-stock-check`。
-- 查一卷经历的业务用[按卷追单](references/按卷号追单.md)，跨单取数按 `wms-batch-query`，列覆盖类型。
+- “这批货从哪来、现在在哪、卡在谁的哪张单”用[全业务链追踪](references/全业务链追踪.md)。只查某卷在指定期间的记录用[按卷追单](references/按卷号追单.md)。跨单取数按 `wms-batch-query`。
 - 交付进度读[入库与出库](references/入库与出库.md)。货权变更读[过户核对](references/过户核对.md)。调拨、盘差读[库内管理](references/库内管理.md)。配不出货或收发存不平读[库存表](references/库存表.md)。
 - 审核等资格读[主表按钮与权限](references/主表按钮.md)，本人画像与经办用 `wms-person-profile`。交班或项目口径查[业务手册](references/业务手册.md)。维护才读[条目模板](references/业务条目模板.md)，演练用[虚构案例](references/warehouse-cases.md)。
 
