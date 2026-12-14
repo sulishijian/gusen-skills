@@ -1,0 +1,4 @@
+interface:
+  display_name: "客户自动对账"
+  short_description: "核对客户账表与同一时点的仓储数据，按原行导出差异并保留待核项"
+  default_prompt: "请用 $wms-reconciliation 把这份客户库存表和同仓同货主的昨日结存核对，给我差异表。"

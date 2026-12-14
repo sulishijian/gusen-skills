@@ -1,17 +1,13 @@
-# 原生报表与目录
+# 原生报表
 
-按当前项目的 `wms.queryReportByPage` 定义和返回值调用。若连接对原生页面声明的是小写 `schema` 和 `query`，分别用它们替代下文的 `SCHEMA` 和 `REPORT`。
+浏览时用 `{"pageId":"REPORTS","operation":"CATALOG"}`，区分 `reports` 与 `unavailableReports`，列未接通原因。`queryable=false` 或 `E_REPORT_NOT_CONNECTED` 只说明菜单和限制。
 
-仅在员工要浏览目录时用 `{"pageId":"REPORTS","operation":"CATALOG"}`。区分 `reports` 的可查询入口与 `unavailableReports` 的可见但暂不可读菜单，并展示原因。按名称搜索时使用当前菜单名和可见候选。
+先核对业务范围。指定库点时，按当前身份可见的库点清单精确核名和编码，再按获准的货主档案定位指定货主。只用已核实的编码填编码字段，名称只进支持名称的筛选。重名先消歧，未定位就停在该项。缺筛选不放宽范围去取全库明细。未定位、查无记录、无权和入口未接通分开说明。
 
-1. 得到实际 PageID 后调用 `{"pageId":"实际PageID","operation":"SCHEMA"}`。即使上一轮已经选过，也要按当前页面的 Schema 和权限核对原条件。
-2. 读取 `filterDefinitions`、`requiredFilters` 和 `queryExample`。按该页字段和格式组装 `filters`，只问缺失的必填值或会影响结果的歧义。时间段使用该页业务日期起止字段。多个日期口径无法区分时先确认。只有快照日期的报表需确定具体快照日。
-3. 以同一 PageID 查 `REPORT`，按 `rows`、`pageNo`、`pageSize`、`totalCount` 检查结果。
+1. 选中页面后用 `{"pageId":"实际PageID","operation":"SCHEMA"}`。旧版按声明用 `schema/query` 代替 `SCHEMA/REPORT`。同次翻页复用已核条件。页面、会话或权限变化后重新核实。
+2. 依 `filterDefinitions`、`requiredFilters`、`queryExample` 设置筛选。业务期间和快照日分开，历史库存明细按实际字段如 `QUERY_DATE` 传 yyyy-MM-dd。只问缺失必填或影响口径的歧义。
+3. 同一 PageID 查 `REPORT`，核 `rows`、`pageNo`、`pageSize`、`totalCount`。按 `columns`、`columnLabels` 显示，保留库区、项目号等分组。`SOURCE_DETAIL` 表示按单头与明细权限及原排序取出的业务行。`omittedColumns` 中的页面计算列如入库天数标未提供，不补零或推算。
 
-## 展示结果
+库存与台账差异按各表实际对账日期字段查询。分列记录条数、去重事项和涉及库点。跨表同一来源行、同一期间和同一差异需有证据才合并，否则唯一事项数待核。库名只能在完整可见清单中精确对应唯一编码后按库去重。未出现在差异表不代表平账，平账须有同范围执行成功且无差异的证据。覆盖不全时分开报已证实平账数与未知范围。
 
-用 Schema 的 `columns` 和 `columnLabels` 展示列，保留库区、项目号等分组字段及每条分组结果。`resultMode=SOURCE_DETAIL` 表示按单头和明细权限、报表原排序取到的原始业务明细。`omittedColumns` 中可能有页面后处理才会产生的字段，例如入库天数。若员工点名的列在其中，说明原始明细未提供，保留其他结果，不补零或自行推算。
-
-## 入口变化
-
-旧 PageID 返回 `E_REPORT_ENTRY_REQUIRED` 时，有名称就重新搜索一次，用最新候选和 Schema 核对原条件。目录未命中可检查同一连接是否提供该报表的专用查询工具。仍无入口时说明当前可查询目录未找到。特殊数据源或服务事件按 MCP 返回的限制说明，仅在明确拒绝访问时判断权限不足。
+`E_REPORT_ENTRY_REQUIRED` 有名称时重搜一次，按新 Schema 复核原条件。确实未接入可查同项目的专用工具，特殊数据源或服务事件按实际限制说明。

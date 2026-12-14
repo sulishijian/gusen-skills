@@ -14,7 +14,15 @@
 | 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
 | 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
 
-[WorkBuddy 谷神仓储业务助手](experts/guthon-warehouse-assistant/README.md) 作为完整专家包安装，提供库存查询、报表与单据查询、客户提单逐行核库存。核对结束后不写入业务系统。
+[WorkBuddy 谷小仓](experts/guthon-warehouse-assistant/README.md) 整包安装，内含 7 个公共 Skill 和 10 个专家专用 Skill。可以查库存、批量查单、逐行核提单、统计业务、识别原件和准备录单。仅核对时不写入。保存须另有当前单据的授权、权限和预检结果。
+
+谷小仓 2.5.2 的[异常巡检](experts/guthon-warehouse-assistant/skills/wms-exception-inspection/SKILL.md)、[客户对账](experts/guthon-warehouse-assistant/skills/wms-reconciliation/SKILL.md)和[业务链追踪](experts/guthon-warehouse-assistant/skills/wms-business-review/references/全业务链追踪.md)按当前员工权限取证。使用 Excel 对账需 openpyxl，生成差异表另核导出权限。CSV 核对可直接返回结果。
+
+遇到“有货开不了单”时从[业务诊断](experts/guthon-warehouse-assistant/skills/wms-business-diagnosis/SKILL.md)开始。多项要求和岗位待办见[任务安排](experts/guthon-warehouse-assistant/skills/wms-work-planning/SKILL.md)。[反馈与经验复核](experts/guthon-warehouse-assistant/skills/wms-service-feedback/SKILL.md)只处理明确授权的匿名类别和计数，不自动采集或更新规则。
+
+### 员工换岗与交接
+
+公共仓储技能和专家内的同名副本使用相同权限规则。查看、明细、导出与办理分别核实。交接时切换本人账号并新建会话，旧会话已经显示的内容不会自动收回。服务端仍需按实际身份鉴权。
 
 ## 从「仓储识图做单」升级
 
@@ -22,15 +30,15 @@
 
 GME 的提单识别使用 `wms.documentOcr`，档案匹配、库存选批和做单使用 `wms.orderEntry`。旧项目缺少相应入口时，可沿用 `wms.imageOrderEntry` 已支持的操作。进行中的识别任务和保存回查沿用原项目、账号及工具。
 
-- 只识图时，用 `$wms-document-ocr` 整理原单并核对数量、重量。草稿可以复制到另一会话。
+- 只识图时，用 `$wms-document-ocr` 整理原单并核对数量、重量。跨会话仅沿用当前员工有权使用的草稿，旧任务号和回执不能作为授权。
 - 直接做单时，用 `$wms-ocr-order-entry` 并附手工明细或已核对的数据。
 - 两项都安装时，可直接说“按这张图做一张客户提单”。先核对识别草稿，再沿用员工更正后的单头和原行明细。确认识别内容本身不授权保存。
 
 ## 维护和验证
 
-按[维护规则](AGENTS.md)在 `skills/<系统简称>/<技能名>/` 中修改技能。变更 `wms-report-query` 或 `wms-oxr` 时，同步专家包内的运行文件。安装和部署与技能库提交分开执行。
+按[维护规则](AGENTS.md)在 `skills/<系统简称>/<技能名>/` 中修改公共技能。同名技能同步到专家包，测试逐文件比对。专家专用技能维护在专家目录。安装和部署与技能库提交分开执行。
 
-在仓库根目录用 Python 3 和 PyYAML 运行离线检查。安装 Pillow 后还会执行图片转码与多帧保护测试。
+在仓库根目录用 Python 3 和 PyYAML 运行离线检查。安装 openpyxl 和 Pillow 可覆盖 Excel 对账、图片转码和多帧保护测试。
 
 ```sh
 python -m unittest discover -s tests -v

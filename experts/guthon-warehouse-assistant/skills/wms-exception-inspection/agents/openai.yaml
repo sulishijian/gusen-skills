@@ -1,0 +1,4 @@
+interface:
+  display_name: "仓储异常巡检"
+  short_description: "按当前员工权限检查仓库异常，逐项标明证据、处理建议和待核范围"
+  default_prompt: "请用 $wms-exception-inspection 检查今天东库的业务异常，列出优先处理的事项和还没核实的范围。"

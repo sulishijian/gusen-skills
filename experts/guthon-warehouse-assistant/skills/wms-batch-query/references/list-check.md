@@ -1,0 +1,29 @@
+# 清单核号与续查
+
+限同项目、账号、机构、查询及权限。只核单头。日期、仓库、货主、状态等范围限定须保留。入口不能满足时先改用支持全部条件的获准报表，否则说明缺口。清单总数不能代替目标总数。拒绝访问即停。需要物资行时仅对已选目标取 DETAIL。
+
+## 多单号 FIND_MANY
+
+仅在 BILLS/SCHEMA 返回 `findMany.operation=FIND_MANY` 时使用。每批 1–100 个完整单号字符串，按原值精确去重，保留大小写、前导零及所有原行映射。共同类型已确认才加 `billtypeCode`。实参示例
+
+```json
+{"pageId":"BILLS","operation":"FIND_MANY","filters":"{\"billCodes\":[\"0001\",\"0002\"],\"billtypeCode\":\"示例类型\"}","pageNo":"1","pageSize":"100"}
+```
+
+按 `items` 的 `BILL_CODE`、`BILL_TYPE_CODE` 对回原行，不按数组位置。整批共用 `pagination`，默认每页 100 条。核对 `totalCount` 和 `hasMore`，跨页同号多条待选。取齐前不判缺，PARTIAL 只报已查到的候选。
+
+## 单类型 LIST
+
+仅用已核实的起止日期、类型与日期口径。业务日期用 `BILL_DATE`，系统日期可投影到同名列或返回 `SYSTEM_DATE`。两列并存须在系统日期口径下一致。缺日期、越界或 `DATE_BASIS` 矛盾时停止完整性判断。
+
+## 本地核对
+
+在技能目录用 [match_list.py](../scripts/match_list.py) 运行 `python -B scripts/match_list.py 输入.json`。传本批原序 `billCodes`（可重复）、实际请求的 `filters` 字符串与原始 `pages`。按类型、批次分开核对，保留页内顺序。例如
+
+```json
+{"billCodes":["0008","0017","0008"],"filters":"{\"billtypeCode\":\"示例入库\",\"startDate\":\"2026-12-01\",\"endDate\":\"2026-12-07\"}","pages":[{"code":"OK","mode":"LIST","dateBasis":"BILL_DATE","dateField":"示例日期","pagination":{"pageNo":1,"pageSize":100,"totalCount":1,"hasMore":false},"items":[{"BILL_TYPE_CODE":"示例入库","BILL_CODE":"0008","BILL_DATE":"2026-12-02"}]}]}
+```
+
+第 1、3 行对应第 1 页第 1 行，只计一张。第 2 行仅本范围未命中。按页行取获准的所问字段。缺页时按“下一组页码”原条件、原页大小续查后再核。相同页重送可复用。内容冲突、总数漂移、重复单头、提前空页或覆盖不全时仅保留可证候选。
+
+只用内存或私有临时文件，用完清理本次临时文件。无脚本环境时逐页按同一规则精确核对。

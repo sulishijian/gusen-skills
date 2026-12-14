@@ -1,0 +1,33 @@
+# 只读匹配与选批
+
+优先 `wms.orderEntry`，仅旧项目缺该工具时用 `wms.imageOrderEntry` 已声明的操作。只用 `resolve`、`searchOwners`、`matchStock`。对象序列化一次放入顶层字符串 `request`，不传附件或识别任务号。按项目配置取编码。拒绝、超时或失败时保留进度，不换入口。
+
+## 货主和仓库
+
+- `searchOwners` 传 `keyword`。全称或编码唯一精确命中才直接带入。模糊命中即使仅一项也请员工选择，再单传 `ownerCode` 复核。只有 `resolve` 时传 `company` 核对 `companyStatus`。
+- `resolve` 传 `warehouse` 核对全称、编码与 `warehouseStatus`。多库点按机构、库点名或编码独立编号，可用 `wms.personProfile` 的 WAREHOUSES 分页核实。保留已定的一方。
+- `stockType` 取原件明确对应且已启用的方式。区分现货与汇总。按项目映射原始入库批号 `entryBatch` 和汇总批号 `summaryBatch`，卷号、合同号、码单号另列。同列歧义一次问清。
+
+## 逐行选批
+
+`matchStock` 传 `stockType`、`companyCode`、`warehouseCode` 及原序 `lines`。仅明确排除库存时传 `existingStockKeys`。逐行带 `rowId`、`name`、`spec`、十进制字符串 `quantity`（非负）和 `weight`（正数）、`weightUnit`。按原件补 `quantityUnit`、`grade`、`origin`、`entryBatch`、`summaryBatch`。缺值待核。按当前上限（如 50 行）分组，跨组保留原行映射、复核累计需求。
+
+| 行状态 | 核实方法 |
+|---|---|
+| `matched` | 核对 `stock.STOCK_KEY`、批号、物资属性、计数与重量单位及指定条件。每键只取一次原可供 `GOODS_SUPPLYNUM`、`GOODS_SUPPLYWEIGHT`。 |
+| `multiple` | 按行编号映射完整 `stockKey`，列批号、规格、产地等差别。`availableQuantity`、`availableWeight` 已扣前面匹配行，勿重复扣。 |
+| `capacity_short` | 未找到一批同时满足件重。两批各 6 吨、需求 10 吨，只能说单批不足。 |
+| `insufficient` | 前行扣减后累计不足，列相关行和依据。 |
+| 其他 | 区分批号未找到、物资不符、单位不符、草稿已含、权限拒绝及查询失败，保留未知状态。 |
+
+- `hasMore` 为真只给目标行传 `afterStockKey=nextStockKey` 并移除该行 `stockKey`，带全部行和原条件重查。编号接续，续页仅一条也需选择。游标缺失、重复或不前进时停止。按上次展示映射“第 3 行选 2”，尾号有歧义或候选未展全时请明确编号。
+- 选定后写回完整 `stockKey`，移除分页参数。失效时清除选择并重列候选。换货主、仓库或发货方式时整单清空旧候选与选批。
+- 更正品名、材质、规格、产地、卷号、批号、件重或单位时保留原行号和有效原单条件，清除该行旧选择、游标、编号与结果。“第 2 行改成 1.5，再选 2”中的旧编号失效，重列后再选。每次选择或更正后按原序重查全部可匹配行，重算原批、新批共用需求和后续候选，不拼旧回包。
+
+## 复算同一库存的累计需求
+
+限同一项目、账号、机构、库存类型、货主、仓库和时点。输入完整原单 `lines`、同一行号体系的最新 `rows`，已有编码带顶层 `companyCode`、`warehouseCode`。在本技能目录运行 [check_capacity.py](../scripts/check_capacity.py)（`python -B scripts/check_capacity.py 输入.json`）。只核所传字段，缺页或指定卷号等条件未核时先补查。
+
+先看“整单件重”“待核行”，再看“已匹配行复算”。差额为可供减需求。重号或多余回包先整理行号。缺数、物资不符或缺回包单行待核。同键余额、单位、物资或快照冲突整组待核，独立库存照算。
+
+“同批待核行”未核清只报已匹配小计。仅全部关联待核行均已选该键、回包为 `insufficient` 且件重、单位、物资条件核实时，另列“含待核行的缺口试算”。如两行各 4 件、可供 7 件，第 2 行累计不足，本批试算缺 1 件，仍需重选。漏行、选批未定或证据不足时不推算。

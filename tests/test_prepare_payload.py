@@ -87,12 +87,55 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"original")
 
     def test_partial_write_is_cleaned_up(self):
-        def fail_after_write(data, stream, **kwargs):
-            stream.write(data["file"])
-            raise OSError("disk full")
+        def limited_writer(*args, **kwargs):
+            stream = open(*args, **kwargs)
+            write = stream.write
 
-        with patch.object(json, "dump", fail_after_write), self.assertRaises(OSError):
+            def fail_after_write(data):
+                write(data)
+                raise OSError("disk full")
+
+            stream.write = fail_after_write
+            return stream
+
+        with patch.object(payload, "open", limited_writer, create=True), self.assertRaisesRegex(OSError, "disk full"):
             payload.prepare(self.source, self.output, None)
+        self.assertFalse(self.output.exists())
+
+    def test_raw_json_matches_original_across_block_boundaries(self):
+        for size in (payload.BLOCK - 1, payload.BLOCK, payload.BLOCK + 1):
+            with self.subTest(size=size):
+                data = b"%PDF-" + b"\xfa" * (size - 5)
+                self.source.write_bytes(data)
+                encoded = base64.b64encode(data).decode("ascii")
+                metrics = payload.prepare(self.source, self.output, len(encoded))
+                self.assertEqual(metrics["base64_chars"], len(encoded))
+                args = {"file": encoded, "fileName": self.source.name}
+                self.assertEqual(self.output.read_bytes(), json.dumps(args, ensure_ascii=False).encode())
+                self.output.unlink()
+
+    def test_exact_service_limit(self):
+        size = 10 * 1024 * 1024
+        with self.source.open("ab") as stream:
+            stream.truncate(size)
+        metrics = payload.prepare(self.source, self.output, 13981016)
+        self.assertEqual(metrics["prepared_bytes"], size)
+        self.assertEqual(metrics["base64_chars"], 13981016)
+        blank = json.dumps({"file": "", "fileName": self.source.name}, ensure_ascii=False)
+        self.assertEqual(self.output.stat().st_size, 13981016 + len(blank.encode()))
+
+    def test_size_changes_never_publish_partial_payloads(self):
+        for actual in (payload.BLOCK - 1, payload.BLOCK + 1):
+            with self.subTest(actual=actual), self.assertRaises(ValueError):
+                payload.write_payload(self.output, io.BytesIO(b"x" * actual), payload.BLOCK, "test.pdf")
+            self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(Image is None, "JPEG conversion requires Pillow")
+    def test_image_decompression_guard_leaves_no_output(self):
+        source = self.folder / "large.bmp"
+        Image.new("RGB", (40, 30)).save(source)
+        with patch.object(Image, "MAX_IMAGE_PIXELS", 200), self.assertRaisesRegex(ValueError, "尺寸"):
+            payload.prepare(source, self.output, 1024)
         self.assertFalse(self.output.exists())
 
     @unittest.skipIf(Image is None, "JPEG conversion requires Pillow")

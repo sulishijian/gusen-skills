@@ -1,13 +1,13 @@
-# 旧版单据入口 wms.queryBills
+# 旧版入口与连接
 
-该工具仅查单据。员工要查报表时另查当前连接的报表能力。`wms.billQuery` 是另一个接口，不能套用以下参数。
+只用当前项目已声明或核实的能力。仅支持原生页面时按[报表](reports.md)用已核实的 PageID 和 `schema/query`。缺少搜索扩展可用已支持的目录或请员工补名称、PageID。工具说明未列扩展时，可按该项目已验证的只读协议核实 `BILLS/SCHEMA`，不能把任意页面当作扩展。
 
-直接传**顶层参数**，不用 `pageId`、`operation` 或 `filters`。分页用工具定义的 `pageNo` 和 `pageSize`。
+旧版 `wms.queryBills` 只查单头，直接传顶层参数，按签名传 `pageNo`、`pageSize`。
 
-| 意图 | 调用及结果 |
-|---|---|
-| 可见类型 | `mode=CATALOG`，可传 `billType` 作名称关键词。后续将返回的 `billTypeCode` 传给 `billType`。 |
-| 按日期列单或统计张数 | `mode=LIST`，传 `billType`、`startDate`、`endDate`。日期用 `yyyy-MM-dd`，含首尾两天。清单读 `items`，总张数读 `pagination.totalCount`。 |
-| 完整单号找单头 | `mode=FIND`，传原样的 `billCode`，已知类型可加 `billType`。按 `pagination.hasMore` 翻页，保留单号、类型和候选页大小。命中多条时请员工选择。 |
+- `mode=CATALOG` 可带 `billType` 名称关键词，后续用返回的 `billTypeCode` 作为 `billType`。
+- `mode=LIST` 传 `billType`、`startDate`、`endDate`，yyyy-MM-dd 含首尾。读 `items`，只问张数取 `pagination.totalCount`。
+- `mode=FIND` 传完整 `billCode`，可加 `billType`。按 `pagination.hasMore` 续页，同号或 `AMBIGUOUS_TYPE` 列候选待选。物资行须另有明细入口。`PARTIAL` 按 `coverage` 报缺口。
 
-`AMBIGUOUS_TYPE` 时展示候选，选定后按编码重查。`PARTIAL` 时根据 `coverage` 说明未覆盖范围。`FIND` 只返回单头。员工要物资行时需另有支持该类型明细的入口，缺少时说明限制。
+`wms.billQuery` 另用顶层 `OPT_TYPE`、`QUERY_DATE_BEGIN` 等。仅在类型、筛选与口径已确认时使用。
+
+谷神仓储 MCP 通常为 `guthon-develop`。已连接但工具缺失时重新发现一次。按实际情况提示配置、启用或核对能力。明确未登录、401 或令牌过期时在客户端登录后重新发现，重核身份与范围。身份、机构或权限变化时不沿用原页和候选。拒绝、超时或网络错误直报原因，不换入口绕过。

@@ -1,62 +1,34 @@
-# GME 客户提单录单
+# 客户提单
 
-从员工直接提供的明细或已核对的草稿开始。按[当前项目公布的能力](warehouse-order-flows.md#gme)选用 `wms.orderEntry` 或旧项目的兼容入口。下文对象均序列化一次放进顶层字符串 `request`，不传 `file`、`ticket` 或 OCR 任务号。查配置用 `BT1022`，录单时 `billType` 用配置返回的 `operationBillType`，现有客户提单为 `OFORECAST`。
+[核实入口](warehouse-order-flows.md#gme)后用 `operationBillType`，现有客户提单为 `OFORECAST`。内层对象序列化一次放在 `request`。每行固定唯一 `rowId`，关联原单行与文件、页码，跨页同号需区分。沿用人工核对结果，档案与选货已齐可直接预检。
 
-## 从明细到库存
+## 档案
 
-每个原始行固定唯一 `rowId`，关联员工序号或文件、页和原行。跨页重号同时显示页码。沿用人工更正和已核实的档案。档案和选货已经核对完整时可直接预检。
-
-### 选货主与仓库
-
-票面只列提货单位时，请员工指定库存货主。单头分别保留原文和系统全称。按[档案候选展示规则](warehouse-order-flows.md#匹配档案)独立处理货主和仓库，保留已确定的一方。
-
-**货主。** 使用当前连接支持的 `searchOwners` 查询已审核且可选的货主。完整工具实参示例如下。
+[独立匹配货主与仓库](warehouse-order-flows.md#匹配档案)。仅列提货单位时另核库存货主。单头同时保留原文与系统全称。
 
 ```json
 {"request":"{\"operation\":\"searchOwners\",\"keyword\":\"示例货主\"}"}
 ```
 
-- `keyword` 对全称、简称、编码和助记码做包含查询。先查原单全称或员工指定条件。只有明确返回 `none` 且原文另有可辨识字号时才自动补查该字号一次。这是同步查询，同一单、项目、员工、机构、查询条件只发一次，包括正在等待回包的请求。
-- `candidates` 仅有一个全称或编码完全相同的命中时可直接带入。其余情况即使只有一条模糊命中，也按返回顺序展示并等待选择。`hasMore` 为真时说明还有候选，可补充关键字缩小范围。更换条件后重新编号。
-- 回复「货主2」时，从刚展示的列表取完整编码，用 `{"operation":"searchOwners","ownerCode":"选中项完整编码"}` 复核，不同时传 `keyword`。名称和编码一致时，将系统全称写入 `header.company`、编码写入 `companyCode`。档案变更则重列候选。选择本身只更新草稿。
-- 两次均为 `none`、无可用字号或回复「都不是」时，停查并请员工补充货主简称、关键字、编码或助记码。`denied`、`unavailable`、超时或回包无法解析时保留草稿说明原因。参数类型错误可按签名修正为 JSON 字符串后再试一次。
-- 旧连接只有 `resolve` 时可用 `company` 核对全称，检查 `companyStatus` 和返回档案，无法确认时保留待核。其他客商名录不能替代仓储货主候选。
+- `searchOwners` 查已审核可选货主。`keyword` 匹配全称、简称、编码、助记码。先查原全称或指定条件，只有 `none` 且原文有明确字号时补查字号一次。同条件包括在途请求均不重复。
+- `candidates` 唯一全称或编码精确命中可带入。模糊命中即使一条仍按原序供选。`hasMore` 提示缩词，新条件重编号。“货主2”按刚显示的完整编码用 `searchOwners` 单传 `ownerCode` 复核，不能同时传 `keyword`。一致后将系统全称填 `header.company`，编码填 `companyCode`。
+- 无可用结果或“都不是”请补简称、关键词或编码。拒绝、超时、不可用、回包异常停止。仅明确参数类型错误可按签名修正后重查一次。旧版仅 `resolve` 时传 `company`，核 `companyStatus` 和档案，不借用其他客商名录。
+- `resolve` 传 `warehouse`，核 `warehouseStatus`。`none/multiple` 可按页查 `wms.personProfile` 的 `WAREHOUSES`，按库点专名及所属单位区分。选择复核后填 `header.warehouse` 与 `warehouseCode`。
 
-**仓库。** 用 `resolve` 传 `warehouse` 核对全称，检查 `warehouseStatus`。返回 `none` 或 `multiple` 时，可用 `wms.personProfile` 的 `WAREHOUSES` 按页查可见库点，按库点专名和所属单位筛选。选择后复核系统名称与编码，分别带入 `header.warehouse` 和 `warehouseCode`。权限拒绝或查询失败时说明原因。
+## 库存
 
-### 业务类别与行字段
+核当前启用的 `stockType`。明细发货（配货）、现货发货查现货，汇总发货查汇总库存。原单方式唯一对应启用项才带入。无字典且类别未定时请核页面，多项待选。其他类别按来源流程。
 
-- `stockType` 沿用已核对的业务类别。按当前项目「客户提单-业务类别」启用项核对。GME 用 `明细发货`（配货）或 `现货发货` 查现货，用 `汇总发货` 查汇总库存。其余类别按对应来源单据流程处理。原单方式唯一对应启用项时可带入，多项时展示实际选项。连接未提供字典且无已核实的类别时，请员工确认当前单据页上的业务类别，保留待选库存草稿。
-- `lines` 各行传 `rowId`、`name`、`spec`，按原文补 `grade`、`origin`。`quantity` 和 `weight` 用十进制字符串，分别带 `quantityUnit`、`weightUnit`。当前匹配要求数量非负、重量大于零。缺值或单位有歧义时保留待核，不把缺值补零。
-- 纸单「批次号」映射 `entryBatch`（`GOODS_ENTRYBATCHOLD`），「汇总批号」映射 `summaryBatch`（`SUMGOODS_BATCH`）。「入库批号」含义不清时保留原列名和值，同表同列可一次确认。区分原单无此列和有列未读清。卷号、合同号与批号分别保留。
+`matchStock` 传 `stockType`、`warehouseCode`、`companyCode` 和原序 `lines`。已有排除项才传 `existingStockKeys`。单次最多 50 行，超限可分组初查，整单另核。普通库存查询与物资编码不能替代专用匹配。
 
-### 让员工按行选批次
-
-`matchStock` 传 `stockType`、`warehouseCode`、`companyCode` 和原顺序的 `lines`。仅草稿已有排除项时传 `existingStockKeys`。当前单次最多 50 行，超限可分组初查，跨组累计需求仍需整单核对。普通库存查询和物资编码只提供线索，缺专用匹配能力时交付待选库存草稿。
-
-`stock_matched` 仅说明查询完成。按 `rows` 中每行的 `rowId` 和状态处理，核实货主、仓库、物资属性、批号、单位和可供量。接口未覆盖的原单条件另核。
-
-| 行结果 | 处理 |
-|---|---|
-| `matched` | 记录 `stock.STOCK_KEY` 到该行 `stockKey`。复核计数单位及员工指定条件 |
-| `multiple` | 仅在该行下按顺序编号 `candidates`，保留编号到完整 `stockKey` 的对应关系。列原始入库批号、汇总批号以及有区别的规格、材质、产地、可供数量或重量和单位。批号相同或缺失时显示完整库存标识。候选可供量已扣除前面已匹配行的用量 |
-| 其他 | 按实际返回说明缺项、单位不符、批次未找到、草稿已含、可供不足或查询受限，仅标记受影响行。没有候选只说明当前条件未命中 |
-
-- 每行每次最多 5 条。`hasMore` 为真时说明还有候选。翻页只给该行传 `afterStockKey = nextStockKey`，不得同时传该行 `stockKey`。保留全部行、顺序和其他条件，编号接续。续页只剩一条仍需选择，空页保留此前候选。
-- 例如「第 3 行选 2，第 6 行选批号 0911」，逐行从已展示候选解析。编号以当时展示为准，批号或尾号须唯一对应。还有未展示的候选且员工只报尾号时，请员工明确选项编号或查全该行后核对。只追问有歧义的行。
-- 将选择的完整 `stockKey` 写回该行，移除分页参数，按原顺序带全部明细重新 `matchStock`，复核同一库存各行的累计需求。条件变化后重列受影响行。失效或余量不足时指出行号和原因，清除失效选择，请员工确认替代批次。
+- 行含 `rowId`、`name`、`spec`，按原文补 `grade`、`origin`。`quantity` 非负、`weight` 大于零，用十进制字符串并带 `quantityUnit`、`weightUnit`。缺失不填零。`weightReview`、`quantityReview`、`batchReview` 等待核项须先解决，不能直接删标志。
+- 纸单批次号 `entryBatch` 对应 `GOODS_ENTRYBATCHOLD`，汇总批号 `summaryBatch` 对应 `SUMGOODS_BATCH`。入库批号含义不清时按原列名和值确认。区分无列、未读清、卷号及合同号。
+- `stock_matched` 只代表查询完成。核对 `rows` 与原行一一对应，检查货主、仓库、物资、批号、单位、扣除前行用量后的可供量及原单其他条件。`matched` 将 `stock.STOCK_KEY` 写入本行 `stockKey`。缺行、重复、不可用或余量不足只标记受影响行，不推断零库存。
+- `multiple` 按行编号 `candidates`，列原始入库与汇总批号、差异字段、可供数重及单位，批号重复或缺失时展示完整库存标识。每页至多 5 条。`hasMore` 时仅该行传 `afterStockKey=nextStockKey`，移除该行 `stockKey`，保留全部行和顺序。编号接续，续页一条仍需选，空页保留先前候选。
+- “第3行选2”按当时编号取完整键。批号或尾号须唯一，未查全不凭尾号选。移除游标，带全部行重做匹配，累计核同库存多行需求。条件变化重列受影响行，失效或不足时清除失效选择，按行说明原因。
 
 ## 预检与保存
 
-1. 整单 1–50 行核对完成后用 `previewOrder`，传 `stockType`、`companyCode`、`warehouseCode`、`header`、`lines`。超限保留完整草稿，避免擅自拆单。每行沿用匹配参数和已核对 `stockKey`，带实际重量单位。数量大于零时，计数单位须与库存一致。
-2. `header` 包含 `paperNo`（纸质提单号）、`billDate`、`company`、`warehouse`。另有来源单号传 `sourceNo`，有提货单位传 `acceptCompany`。OCR 的 `EXT_BILLCODE` 仅是候选，按原标签区分提单号和来源单号。指定有效期时传 `validUntil`，否则核对系统预检默认值。日期均为 `yyyy-MM-dd`。
-3. 仅 `previewed` 表示预检通过，以 `main` 和 `details` 核对保存内容，保留对应 `orderToken`。只要求预检时交付后停止。字段或选批变化后重新预检。保存、复核操作均受支持且本单明确获授权时才用 `saveOrder` 加本次 `orderToken`。同一句明确「选这个并保存」的授权可沿用到该选择。
-4. 保存超时、断连或 `save_unknown` 时，只在原项目、账号、机构和原录单入口用 `orderStatus` 加原 `orderToken` 回查。仍不明或回查受限时保留原令牌，标「保存结果待核实」，不重发保存、不换工具或令牌重建。旧版不支持操作时，保留草稿并说明当前能力。
+整单 1–50 行齐备，用 `previewOrder` 传 `stockType`、`companyCode`、`warehouseCode`、`header`、`lines`。超限保留全单，不擅拆。行含已核 `stockKey` 和重量单位，正数量的计数单位与库存一致。
 
-| 回包 | 处理 |
-|---|---|
-| `saved` | 已回查到原操作的系统单号。交付 `bill` 中的单号、状态，以及有权查看的 `details` 明细 |
-| `review_required` | 按原因处理。档案、库存或默认值变化时重新核对并预检。重复、已有保存请求或仅返回同来源 `candidate` 时，先核对原操作、来源和明细，不能据此宣称已保存 |
-| `expired` 或回查仅得 `previewed` | 不能据此判定保存成功。已尝试保存时先核实原操作。若只过期了尚未使用的预检令牌，按当前资料重新预检 |
-
-仅有同来源候选时，可按候选的完整系统单号只读核对货主、纸单号、仓库和物资行。即使内容一致，也只能说明存在相符记录。原操作未返回 `saved` 时保留「保存结果待核实」。
+`header` 含 `paperNo` 纸质提单号、`billDate`、`company`、`warehouse`。有来源单号填 `sourceNo`，提货单位填 `acceptCompany`。`EXT_BILLCODE` 仅为候选，核标签。日期 yyyy-MM-dd，未指定 `validUntil` 时核默认值。收到预检结果后按[保存与回查](receipt.md)处理。
