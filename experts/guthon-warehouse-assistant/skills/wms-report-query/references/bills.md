@@ -22,7 +22,7 @@
 - “这个库上月开了多少张入库单”用 SUM。“列出来”用 LIST。“每天多少、哪周最高、按月画图”优先 TREND。要总数和趋势时取齐同一组趋势后相加。取全量须按 `pagination.hasMore` 续页。
 - 指定仓库须有 `dateQuery.warehouseCode=true` 且类型支持 `searchByWarehouse`，传确认的 `warehouseCode`。同号多机构须再核 `searchByOrgWarehouse` 和 `dateQuery.orgCode`，一起传 `orgCode`。只知道简称时先在本次授权范围内定位，不唯一只问一次。编码保留前导零。禁止省掉仓库、机构、货主、人员或状态条件查询。
 - 仅 `trend.operation=TREND` 且该类型能按日期查时才用 TREND。传 `grain` 为 day、week 或 month，单次覆盖全段。件数、吨数、仅已审核或指定货主等必须用具备全部字段和筛选的授权报表。明确拒绝立即停止。
-- 按库或趋势的 `appliedFilters` 须与已选编码、日期及粒度一致。核对 `dateBasis/dateField`。仅 OK 且覆盖完整时汇总。TREND 的 `items` 每项为 PERIOD_START、PERIOD_END 和 BILL_COUNT。周一开周，首尾周期裁到起止日。totalCount 是有记录的周期数，张数取 BILL_COUNT。仅全页核齐才给空周期补零。失败、重复、缺页、条件不一致或 REPORT_SCOPE_UNAVAILABLE 时不报零或全仓总数。
+- 当前连接返回 `appliedFilters` 时，逐项核对类型、日期、仓库、机构和粒度，条件缺失或多出未请求的筛选均不能作答。按库或趋势的 `appliedFilters` 须与已选编码、日期及粒度一致。核对 `dateBasis/dateField`。仅 OK 且覆盖完整时汇总。TREND 的 `items` 每项为 PERIOD_START、PERIOD_END 和 BILL_COUNT。周一开周，首尾周期裁到起止日。totalCount 是有记录的周期数，张数取 BILL_COUNT。仅全页核齐才给空周期补零。失败、重复、缺页、条件不一致或 REPORT_SCOPE_UNAVAILABLE 时不报零或全仓总数。
 
 ```json
 {"pageId":"BILLS","operation":"TREND","filters":"{\"billtypeCode\":\"示例类型编码\",\"warehouseCode\":\"01\",\"orgCode\":\"A\",\"startDate\":\"2026-12-01\",\"endDate\":\"2026-12-14\",\"grain\":\"week\"}","pageNo":"1","pageSize":"100"}
@@ -50,13 +50,15 @@
 {"pageId":"BATCH","operation":"BATCH","filters":"{\"requests\":[{\"pageId\":\"BILLS\",\"operation\":\"DETAIL\",\"filters\":{\"billCode\":\"0001\"}},{\"pageId\":\"BILLS\",\"operation\":\"DETAIL\",\"filters\":{\"billCode\":\"0002\"}}]}"}
 ```
 
+仅合并同一身份、同一查询范围内页面、操作、完整筛选、页码和页大小都相同的请求。保留每个请求对应的原始行号。分批后先按该批 index 找到请求，再还原所有行号。谷小仓的 `sourceIndices` 只在本地对应原行，不能传给 MCP。行数和不同单据张数分开报。不得合并业务明细或写入请求。
+
 子项 filters 为对象，子项页码从 1 开始，默认每页 10 条。每批最多 50 项，每项最多 100 条，页大小合计不超过 1000，外层 filters 不超过 96000 个 UTF-16 单元。遵守服务端更小限额。按 `items[].index` 从 1 对回请求，逐项看 result，核对单号、类型、页码与范围。PARTIAL 保留成功项，明确区分重号、无权限和缺页。只补尚未完成的页。旧连接用已确认的只读报表或单次入口，拒绝不换入口。
 
 ## 同号与明细
 
 保留完整单号、大小写和前导零。列表续查用原 `BILL_TYPE_CODE`、`BILL_CODE`。`FIND` 多条或 `DETAIL` 返回 `E_BILL_NOT_UNIQUE` 时列类型、机构和仓库待选。前者取 `items/pagination`，后者取 `candidates/candidatePagination`。候选续页用 `FIND`、原筛选与候选页大小。选定类型后 `DETAIL` 从第一页开始。同类型仍多条则无法唯一定位。
 
-`E_BILL_NOT_FOUND` 仅表示当前可见范围未找到。`DETAIL_NOT_CONFIGURED` 可交付已定位单头，注明明细未接入。`E_DETAIL_UNAVAILABLE` 说明明细查询未完成。
+`E_BILL_NOT_FOUND` 仅表示当前可见范围未找到。`DETAIL_NOT_CONFIGURED` 可交付已定位单头，注明明细未接入。`E_DETAIL_UNAVAILABLE` 说明明细查询未完成。重号、不可关联、缺页、权限不明均不能当作零行。单号逐字核对，结果只要丢失前导零或大小写不一致就暂停对应项。
 
 ## 名称补全
 

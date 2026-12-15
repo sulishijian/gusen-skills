@@ -20,7 +20,7 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 按目标只读一份说明。`pageId/operation` 在顶层，`filters` 是对象序列化一次的字符串。
 
 - [单据与统计](references/bills.md)用 `BILLS`。完整单号查单头用 FIND，查物资行用 DETAIL。清单用 LIST，张数用 SUM，按日周月比张数优先 TREND。浏览用 CATALOG。仓库、趋势及批查先核本连接 BILLS/SCHEMA，只用已声明能力。
-- 多个完整单号查单头优先 FIND_MANY，多单明细、同报表续页或多类型合查用 BATCH。专家组合由 `wms-batch-query` 组织一次，单独使用按[批查单头](references/bills.md#批查单头)和[批查明细与续页](references/bills.md#批查明细与续页)处理。
+- 清单中相同查询可合并一次，保留每个原行号。单号按原文核对，不把 `001`、`1` 或大小写不同的单号合并。多个完整单号查单头优先 FIND_MANY，多单明细、同报表续页或多类型合查用 BATCH。专家组合由 `wms-batch-query` 组织一次，单独使用按[批查单头](references/bills.md#批查单头)和[批查明细与续页](references/bills.md#批查明细与续页)处理。
 - [报表](references/reports.md)有 PageID 就查该页 Schema，跨单明细走报表。泛问“明细”优先沿用已选单据或报表，仍不清楚再问。
 - 按名称搜单据类型用 `SEARCH` 和 `BILL`。续页沿用原入口、筛选和页大小。搜索只带名称关键词，日期、货主和仓库等留到正式查询。支持搜索时用下例，`kind` 可选 `REPORT`、`BILL`、`ALL`。
 
