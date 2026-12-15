@@ -6,6 +6,18 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 
+SCOPE_COLUMNS = {"warehouseCode": "WAREHOUSE_CODE", "orgCode": "ORG_CODE"}
+
+
+def _scope_filters(report):
+    if "orgCode" in report and "warehouseCode" not in report:
+        raise ValueError("机构编码须和仓库编码同时使用")
+    filters = {key: report[key] for key in SCOPE_COLUMNS if key in report}
+    if any(not isinstance(v, str) or not v or v.strip() != v for v in filters.values()):
+        raise ValueError("须提供完整的仓库和机构编码")
+    return filters
+
+
 def calendar_date(value):
     day = date.fromisoformat(value)
     if day.isoformat() != value:
@@ -30,8 +42,83 @@ def periods(start, end, grain):
         first = last + timedelta(days=1)
 
 
+def _trend_counts(pages, expected, basis, positions):
+    """Accept one complete, ordered set of sparse TREND pages for one bill type."""
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("缺少趋势页，无法确认未返回的期间是否为零")
+    counts = [0] * len(positions)
+    signature, previous, seen = None, -1, 0
+    for number, page in enumerate(pages, 1):
+        if (not isinstance(page, dict) or page.get("code") != "OK" or page.get("mode") != "TREND"
+                or page.get("appliedFilters") != expected or page.get("dateBasis") != basis
+                or not isinstance(page.get("dateField"), str) or not page["dateField"].strip()):
+            raise ValueError("趋势来源、筛选范围或日期口径不一致")
+        coverage = page.get("coverage")
+        if (not isinstance(coverage, dict) or coverage.get("unavailableTypes") != []
+                or any(type(coverage.get(k)) is not int or coverage[k] != 1
+                       for k in ("queriedTypes", "visibleTypes"))):
+            raise ValueError("单据类型覆盖不完整")
+        window, items = page.get("pagination"), page.get("items")
+        if not isinstance(window, dict) or not isinstance(items, list):
+            raise ValueError("缺少趋势分页或统计结果")
+        no, size, total = (window.get(k) for k in ("pageNo", "pageSize", "totalCount"))
+        if (any(type(i) is not int for i in (no, size, total)) or no != number
+                or not 1 <= size <= 100 or not 0 <= total <= len(positions)):
+            raise ValueError("趋势页码或有单的周期数异常")
+        if signature is None:
+            signature = size, total, page["dateField"]
+        if (signature != (size, total, page["dateField"]) or (number > 1 and seen >= total)
+                or len(items) != min(size, total - seen) or window.get("hasMore") is not (seen + len(items) < total)):
+            raise ValueError("趋势重复、提前结束或总数变化")
+        for row in items:
+            if not isinstance(row, dict):
+                raise ValueError("趋势统计行无效")
+            index = positions.get((row.get("PERIOD_START"), row.get("PERIOD_END")), -1)
+            count = row.get("BILL_COUNT")
+            if index <= previous or type(count) is not int or count <= 0:
+                raise ValueError("周期越界、重复、乱序或单据张数无效")
+            counts[index] = count
+            previous = index
+        seen += len(items)
+    if seen != signature[1]:
+        raise ValueError("趋势缺页，未核实的期间不能填零")
+    return counts
+
+
+def _trend_panels(report):
+    valid = {"kind", "title", "scope", "start", "end", "metric", "grain", "dateBasis",
+             "warehouseCode", "orgCode", "trendPages"}
+    if report.keys() - valid or report.get("metric") != "bills":
+        raise ValueError("趋势页仅支持张数，不能混入明细或其他筛选")
+    basis = report.get("dateBasis")
+    if basis not in ("BILL_DATE", "SYSTEM_DATE"):
+        raise ValueError("须核实业务日期或系统日期")
+    start, end = calendar_date(report["start"]), calendar_date(report["end"])
+    buckets = list(periods(start, end, report["grain"]))
+    labels = [str(a) if a == b else f"{a} 至 {b}" for a, b in buckets]
+    positions = {(str(a), str(b)): i for i, (a, b) in enumerate(buckets)}
+    filters = {"startDate": str(start), "endDate": str(end), "grain": report["grain"]}
+    filters.update(_scope_filters(report))
+    groups = report["trendPages"]
+    if not isinstance(groups, list) or not groups:
+        raise ValueError("至少需要一个有完整趋势页的类型")
+    series, codes = {}, set()
+    for group in groups:
+        if not isinstance(group, dict) or group.keys() != {"group", "billtypeCode", "pages"}:
+            raise ValueError("每个趋势组须给出名称、类型编码和原返回页")
+        label, code = group["group"], group["billtypeCode"]
+        if (any(not isinstance(x, str) or not x or x.strip() != x for x in (label, code))
+                or label in series or code.upper() in codes):
+            raise ValueError("趋势组名称和单据类型编码须各自唯一")
+        codes.add(code.upper())
+        series[label] = _trend_counts(group["pages"], dict(filters, billtypeCode=code), basis, positions)
+    return [{"unit": "张", "labels": labels, "series": series}]
+
+
 def aggregate(report):
     """Group source rows by business, original unit and clipped calendar period."""
+    if "trendPages" in report:
+        return _trend_panels(report)
     start, end = calendar_date(report["start"]), calendar_date(report["end"])
     groups, metric, gaps = report["groups"], report["metric"], report["gaps"]
     if not isinstance(groups, list) or not groups or not all(
@@ -42,6 +129,7 @@ def aggregate(report):
         raise ValueError("业务类型不能重复，指标仅支持 bills / quantity / weight")
     if not isinstance(gaps, list) or not isinstance(report["rows"], list):
         raise ValueError("rows 和 gaps 都须为数组")
+    checks = [(key, SCOPE_COLUMNS[key], value) for key, value in _scope_filters(report).items()]
     buckets = list(periods(start, end, report["grain"]))
     labels = [str(a) if a == b else f"{a} 至 {b}" for a, b in buckets]
     ends = [last for _, last in buckets]
@@ -52,6 +140,12 @@ def aggregate(report):
     seen = {}
     units = {"张"} if metric == "bills" else set()
     for row in report["rows"]:
+        if not isinstance(row, dict):
+            raise ValueError("统计行须为对象")
+        # Check every source row before deduplication, including repeated IDs.
+        for key, column, expected in checks:
+            if row.get(column, row.get(key)) != expected or row.get(key, expected) != expected:
+                raise ValueError(f"统计行缺少 {column} 或与已选范围不一致")
         day = dates.get(row["date"]) or calendar_date(row["date"])
         group, key = row["group"], row["id"]
         if group not in known or not start <= day <= end:

@@ -1,0 +1,100 @@
+"""Ticket availability, using fabricated identities, inventory and quantities."""
+import json
+import runpy
+import sys
+import unittest
+from copy import deepcopy
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / 'experts' / 'guthon-warehouse-assistant'
+sys.path.insert(0, str(ROOT / "skills/wms-business-review/scripts"))
+from check_pickup import verify_pickup
+match = runpy.run_path(str(ROOT / "skills/wms-pickup-stock-check/scripts/check_capacity.py"))["reconcile"]
+
+
+class Pickup(unittest.TestCase):
+    def setUp(self):
+        scope = dict(project="项目甲", member="会员", department="甲部", role="经办", account="A", org="O",
+                     warehouse="库", owner="甲", batch="0001", basis="净重", method="明细发货",
+                     asOf="2026-12-10 13:00", current=True)
+        ticket = dict(id=["库","提单","P1","01"], state="有效", valid=True, netVerified=True,
+                      remaining={"数量":"4卷","重量":"21吨"})
+        stock = dict(id=["库","库存","B1","02"], state="有效", stockKey="01", eligibleVerified=True,
+                     parent=ticket["id"], balanceForTicket=True, pledged=False, disputed=False, frozen=False,
+                     pdaBusy=False, otherHold=False, available={"数量":"3卷","重量":"14000kg"})
+        def source(row):
+            return dict(scope=scope.copy(), verified=True, tool="wms.queryReportByPage", complete=True,
+                        access="detail", rows=[row])
+        self.data = dict(scope=scope, units={"数量":"卷","重量":"吨"}, sources={"提单":source(ticket),"库存":source(stock)})
+
+    def reject(self, data):
+        result = verify_pickup(data)
+        self.assertEqual(result["结果"], "待核")
+        self.assertNotIn("上限", result)
+        self.assertNotIn("甲部", json.dumps(result, ensure_ascii=False))
+
+    def test_failed_match_cannot_reuse_successful_lines(self):
+        stock = {"STOCK_KEY":"K", "GOODS_SUPPLYNUM":"2", "GOODS_SUPPLYWEIGHT":"12",
+                 "PARTSNAME_NUMUNIT":"卷", "PARTSNAME_WEIGHTUNIT":"吨"}
+        line = dict(rowId="1", quantity="1", weight="8", quantityUnit="卷", weightUnit="吨")
+        data = dict(scope={"member":"M","department":"D","role":"R"}, lines=[line],
+                    rows=[dict(rowId="1", status="matched", stock=stock)], status="stock_matched")
+        self.assertTrue(match(data)["已匹配行复算"])
+        for flag in ({"code":"E_PERMISSION_DENIED"},{"access":"summary"},{"canViewDetail":False},
+                     {"status":"forbidden"},{"complete":False},{"role":"Z"},{"department":"X"}):
+            for part in (data, line, data["rows"][0], stock):
+                with self.subTest(flag=flag), self.assertRaises(ValueError):
+                    previous = part.copy()
+                    try:
+                        part.update(flag)
+                        match(data)
+                    finally:
+                        part.clear()
+                        part.update(previous)
+
+    def test_split_distinct_batches_and_duplicate_join(self):
+        rows = self.data["sources"]["库存"]["rows"]
+        rows.extend([deepcopy(rows[0]), dict(rows[0], id=["库","库存","B1","03"], stockKey="02",
+                                            available={"数量":"2卷","重量":"5.5吨"})])
+        result = verify_pickup(self.data)
+        self.assertEqual(result["该行可用"], {"数量":"5 卷","重量":"19.5 吨"})
+        self.assertEqual(result["上限"], {"数量":"4 卷","重量":"19.5 吨"})
+        rows[-1]["stockKey"] = "01"
+        self.reject(self.data)
+
+    def test_already_deducted_locks_not_counted_again(self):
+        self.data["sources"]["库存"]["rows"][0]["locked"] = {"数量":"1卷","重量":"8吨"}
+        self.assertEqual(verify_pickup(self.data)["上限"], {"数量":"3 卷","重量":"14 吨"})
+
+    def test_scope_identity_permissions_and_gaps(self):
+        for key in ("account","member","department","role","org","project","warehouse","owner","asOf","batch","method"):
+            data = deepcopy(self.data)
+            data["sources"]["库存"]["scope"][key] = "X"
+            self.reject(data)
+        for change in ({"code":"E_PERMISSION_DENIED"},{"access":"summary"},{"complete":False},{"authorized":False},
+                       {"permittedFacts":["数量"]},{"tool":"sql.query"},{"rows":[]},{"hasMore":True}):
+            data = deepcopy(self.data)
+            data["sources"]["提单"].update(change)
+            self.reject(data)
+
+    def test_suspect_hold_or_missing_evidence(self):
+        for key in ("pledged","disputed","pdaBusy","frozen","otherHold","balanceForTicket","eligibleVerified"):
+            data = deepcopy(self.data)
+            row = data["sources"]["库存"]["rows"][0]
+            row[key] = not row[key]
+            self.reject(data)
+            del row[key]
+            self.reject(data)
+
+    def test_ambiguous_or_stale_ticket(self):
+        for change in ({"valid":False},{"state":"手动结束"},{"state":"已审核"},{"netVerified":False},
+                       {"remaining":{"数量":"1.5卷","重量":"5吨"}}):
+            data = deepcopy(self.data)
+            data["sources"]["提单"]["rows"][0].update(change)
+            self.reject(data)
+        self.data["sources"]["库存"]["rows"][0]["parent"] = ["库","提单","P1","1"]
+        self.reject(self.data)
+
+
+if __name__ == "__main__":
+    unittest.main()

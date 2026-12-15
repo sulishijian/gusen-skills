@@ -26,9 +26,29 @@ class WorkPlanTests(unittest.TestCase):
         result = plan(sample())
         self.assertEqual(list(result["下一批"]), ["追溯", "发货"])
         self.assertEqual(result["停止或待核"], {"实提": "受限"})
-        self.assertEqual(result["建议"], ["查看锁定来源"])
+        self.assertFalse(result["建议"])
         for skill in api["SKILL"].values():
             self.assertTrue((ROOT / "skills" / skill / "SKILL.md").is_file())
+
+    def test_advice_is_opt_in_without_changing_planned_reads(self):
+        job = sample()
+        self.assertIs(job.pop("brief"), True)
+        default = plan(job)
+        self.assertFalse(default["建议"])
+        self.assertNotIn("brief", job)
+        self.assertEqual(default, plan(dict(job, brief=True)))
+        expanded = plan(dict(job, brief=False))
+        self.assertEqual(expanded.pop("建议"), ["查看锁定来源"])
+        default.pop("建议")
+        self.assertEqual(default, expanded)
+        for bad in (None, 0, 1, "false", []):
+            with self.assertRaises(ValueError):
+                plan(dict(job, brief=bad))
+        for key in job:
+            with self.assertRaises(ValueError):
+                plan({k: v for k, v in job.items() if k != key})
+        with self.assertRaises(ValueError):
+            plan(dict(job, extra=True))
 
     def test_only_assigned_summary_hides_other_visible_counts(self):
         job = sample("我还有啥", "我经办", "积压", "预警", "经营汇总", "状态")
@@ -45,15 +65,29 @@ class WorkPlanTests(unittest.TestCase):
         row = dict(fact("已核", access="本人待办汇总"), counts=dict(total=4, reminded=1, unit="张"))
         tasks = {"待我审核": row, "积压": fact("已核", access="汇总"), "我经办": fact(access="明细")}
         job["snapshot"].update(role="审核", access="本人待办汇总", tasks=tasks)
-        self.assertEqual(plan(job)["本人答复"], "你待审 4 张，其中 1 张已进入提醒范围，优先看这部分。当前只能提供本人待办汇总。")
+        self.assertEqual(plan(job)["本人答复"], "你待审 4 张，其中 1 张已进入提醒范围。")
         row["counts"]["reminded"] = 0
-        self.assertNotIn("优先", plan(job)["本人答复"])
+        self.assertEqual(plan(job)["本人答复"], "你待审 4 张，其中 0 张已进入提醒范围。")
         del row["counts"]["reminded"]
-        self.assertNotIn("提醒", plan(job)["本人答复"])
+        self.assertEqual(plan(job)["本人答复"], "你待审 4 张。")
         job["exclude"].append("待我审核")
         self.assertNotIn("本人答复", plan(job))
         job["snapshot"]["access"] = "拒绝"
         self.assertNotIn("本人答复", plan(job))
+
+    def test_multiple_personal_results_are_one_line_per_task(self):
+        job = sample("我还有啥", "积压", "我经办", "待收")
+        job["brief"] = False
+        tasks = {"待收": dict(fact("已核", access="本人待办汇总"), counts=dict(total=0, unit="单")),
+                 "待发": dict(fact("已核", access="本人待办汇总"), counts=dict(total=2, unit="批")),
+                 "待上架": fact("受限", access="拒绝"),
+                 "积压": fact("已核", access="汇总")}
+        job["snapshot"].update(role="仓管", access="本人待办汇总", tasks=tasks)
+        result = plan(job)
+        self.assertEqual(result["本人答复"], "你待收 0 单。\n你待发 2 批。")
+        self.assertFalse(result["建议"])
+        job["exclude"].append("待收")
+        self.assertEqual(plan(job)["本人答复"], "你待发 2 批。")
 
     def test_no_unapproved_or_invalid_count_in_personal_reply(self):
         for extra in ({"reminded": 4}, {"total": True}, {"unit": "张（附带其他数据）"}, {"history": 12}):
@@ -97,6 +131,7 @@ class WorkPlanTests(unittest.TestCase):
     def test_denied_and_summary_never_suggest_detail(self):
         for access in ("拒绝", "汇总"):
             job = sample("库存", "差异追踪")
+            job["brief"] = False
             job["snapshot"]["access"] = access
             result = plan(job)
             for k in ("建议", "已核", "下一批"):
@@ -108,12 +143,14 @@ class WorkPlanTests(unittest.TestCase):
     def test_partial_and_refused_branches_never_trigger_dependent_reads(self):
         for status in ("查空", "不完整", "未接入", "受限"):
             job = sample("开不了", "差异追踪", "趋势")
+            job["brief"] = False
             job["snapshot"]["tasks"].update(定位=fact(status), 状态=fact(), 对账=fact(status,"有差异"), 趋势=fact())
             self.assertEqual(list(plan(job)["下一批"]), ["趋势"])
             self.assertFalse(plan(job)["建议"])
 
     def test_reuse_cancel_and_optional_followup(self):
         job = sample("差异追踪", "对账", "差异追踪", "库存")
+        job["brief"] = False
         job["exclude"] = ["锁定"]
         result = plan(job)
         self.assertEqual(list(result["下一批"]), ["追溯"])
@@ -139,6 +176,7 @@ class WorkPlanTests(unittest.TestCase):
 
     def test_diagnosis_does_not_release_or_attribute_a_shortage(self):
         job = sample("缺货查因")
+        job["brief"] = False
         tasks = job["snapshot"]["tasks"]
         tasks["配货"] = fact("已核", "缺货")
         tasks["锁定"] = fact(access="拒绝")
@@ -152,6 +190,7 @@ class WorkPlanTests(unittest.TestCase):
 
     def test_recommendations_are_read_only_authorized_and_bounded(self):
         job = sample("库存", "对账", "提单")
+        job["brief"] = False
         job["snapshot"]["tasks"].update(提单=fact("已核", "临期未提"), 预警=fact())
         self.assertEqual(plan(job)["建议"], ["查看锁定来源", "从差异行查最近一次变动"])
         job["snapshot"]["tasks"]["锁定"] = fact("未接入")

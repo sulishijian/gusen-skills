@@ -1,0 +1,303 @@
+"""Synthetic, offline draft checks with no WMS access."""
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1] / 'experts' / 'guthon-warehouse-assistant'
+SCRIPT = ROOT / "skills/wms-flow-entry/scripts/check_draft.py"
+helpers = runpy.run_path(str(SCRIPT))
+check, revise = helpers["check"], helpers["revise"]
+
+
+def draft(stage="FORECAST"):
+    head = dict(company="虚构货主", companyCode="0001", warehouse="虚构仓库", warehouseCode="002",
+                billDate="2028-02-29", paperNo="T-009")
+    line = dict(rowId="01", product="虚构钢卷", material="Q235", spec="1*1000", origin="演练厂",
+                quantity="1", quantityUnit="卷", weight="0.1", weightUnit="吨", metering="过磅", coil="0001")
+    if stage != "FORECAST":
+        head["sourceNo"] = "S-0001"
+        line["sourceBatch"] = "0008"
+    if stage in ("ENTER", "OWNEROUT"):
+        head["evidence"] = "员工确认实绩"
+    if stage in ("RECEIVING", "ENTER"):
+        head.update(entryType="预报入库" if stage == "RECEIVING" else "收货入库", complete="0")
+    if stage == "ENTER":
+        line.update(sourceQuantity="2", sourceWeight="0.21")
+    return {"stage": stage, "header": head, "lines": [line]}
+
+
+class FlowTests(unittest.TestCase):
+    def test_fractional_coils_are_not_rounded_or_counted_as_whole_outbound_units(self):
+        for stage in ("OCONSIGN", "OWNEROUT"):
+            data = draft(stage)
+            row = data["lines"][0]
+            row["quantity"] = "1.50"
+            result = check(data)
+            self.assertEqual(result["status"], "needs_review")
+            self.assertEqual(result["totals"], {})
+            self.assertIn("单位", result["question"])
+            self.assertEqual(row["quantity"], "1.50")
+            row["quantityUnit"] = "米"
+            self.assertEqual(check(data)["status"], "draft_checked")
+            row.update(quantity="2.00", quantityUnit="卷")
+            self.assertEqual(check(data)["status"], "draft_checked")
+            data["lines"].append(dict(row, rowId="02", sourceBatch="002"))
+            self.assertIn("同一卷", check(data)["question"])
+
+    def test_flow_corrections_require_current_scope_and_exact_original_row_identity(self):
+        data = draft("ENTER")
+        data["lines"].insert(0, dict(data["lines"][0], rowId="1", coil="0002", sourceBatch="0009"))
+        scope = dict(project="P", account="A", org="O", epoch="E")
+        job = dict(scope=scope, schemaScope=dict(scope), draft=data,
+                   schema=dict(status="schema_ready", protocol="FLOW1", stage="ENTER", billType="X"),
+                   edit=dict(rowId="01", field="spec", before="1*1000", value="1.5*1000"))
+        revised = revise(job)
+        self.assertEqual(revised["lines"][0], data["lines"][0])
+        self.assertEqual(revised["lines"][1], dict(data["lines"][1], spec="1.5*1000"))
+        self.assertEqual(data["lines"][1]["spec"], "1*1000")
+        result = check(job)
+        self.assertTrue(result["requiresPreview"])
+        self.assertFalse(result["confirmationValid"])
+        self.assertNotIn("1.5*1000", str(result))
+        self.assertEqual(result["status"], "draft_checked")
+        for change in (dict(rowId="001"), dict(field="rowId"), dict(field="sourceBatch"), dict(before="stale")):
+            out = check(dict(job, edit=dict(job["edit"], **change)))
+            self.assertTrue(out["question"])
+            self.assertEqual(out["status"], "needs_review")
+        data["lines"][0]["rowId"] = "01"
+        self.assertIn("哪一行", check(job)["question"])
+        for patch in [dict(schemaScope=dict(scope, epoch="other")), dict(schema=dict(job["schema"], stage="OWNEROUT")),
+                      dict(edit=dict(job["edit"], confirm="YES")), dict(draft=dict(data, orderToken="test"))]:
+            with self.assertRaises(ValueError):
+                check(dict(job, **patch))
+
+    def test_outbound_evidence_is_not_an_inbound_receipt(self):
+        d = draft("ENTER")
+        d["header"]["evidence"] = "实提凭据"
+        self.assertTrue(any(x["field"] == "evidence" for x in check(d)["issues"]))
+
+    def test_fifty_rows_are_checked_without_partial_totals_or_auto_split(self):
+        data = draft("ENTER")
+        row = data["lines"][0]
+        data["lines"] = [dict(row, rowId=str(i), sourceBatch="B"+str(i), coil="C"+str(i)) for i in range(50)]
+        self.assertEqual(check(data)["totals"]["quantity"], {"卷": "50"})
+        data["lines"].append(dict(row, rowId="50", sourceBatch="B50", coil="C50"))
+        result = check(data)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["issues"][0]["field"], "lines")
+        self.assertEqual(result["totals"], {})
+        self.assertIn("50", result["question"])
+        self.assertEqual(len(data["lines"]), 51)
+
+    def test_receiving_and_enter_use_distinct_types_and_only_open_source(self):
+        for stage, bad in (("RECEIVING", "收货入库"), ("ENTER", "预报入库")):
+            for key, wrong in (("entryType", bad), ("entryType", None), ("complete", "1"),
+                               ("complete", "00"), ("complete", None)):
+                data = draft(stage)
+                if wrong is None:
+                    del data["header"][key]
+                else:
+                    data["header"][key] = wrong
+                self.assertEqual([x["field"] for x in check(data)["issues"]], [key])
+
+    def test_actual_and_applied_are_distinct_and_location_is_optional(self):
+        data = draft("ENTER")
+        line = data["lines"][0]
+        result = check(data)
+        self.assertEqual(result["totals"], {"quantity": {"卷": "1"}, "weight": {"吨": "0.1"}})
+        line.update(zone="合成区", location="空位", layer="03")
+        self.assertEqual(result, check(data))
+        del line["sourceQuantity"], line["sourceWeight"]
+        self.assertEqual([x["field"] for x in check(data)["issues"]], ["sourceQuantity", "sourceWeight"])
+        self.assertIn("核销", check(data)["question"])
+        self.assertNotIn("sourceQuantity", line)
+        for bad in ("-1", "", "零", "0", "1.2吨", "1e3"):
+            line.update(sourceQuantity=bad, sourceWeight=bad)
+            self.assertEqual(len(check(data)["issues"]), 2)
+            self.assertEqual(check(data)["totals"], {})
+
+    def test_forecast_cannot_include_upstream_and_notifications_have_no_actuals(self):
+        for key in ("sourceNo", "sourceBatch", "sourceType", "sourceQuantity", "sourceWeight"):
+            for location in ("header", "line"):
+                data = draft()
+                record = data["header"] if location == "header" else data["lines"][0]
+                record[key] = "演练"
+                self.assertEqual([x["field"] for x in check(data)["issues"]], [key])
+        for stage in ("FORECAST", "RECEIVING", "OCONSIGN"):
+            data = draft(stage)
+            data["header"]["evidence"] = "过磅单"
+            self.assertEqual([x["field"] for x in check(data)["issues"]], ["evidence"])
+            self.assertNotIn("实际提走", check(data)["question"])
+
+    def test_stages_and_no_side_effect_claims(self):
+        for stage in ("FORECAST", "RECEIVING", "ENTER", "OCONSIGN", "OWNEROUT"):
+            with self.subTest(stage=stage):
+                data = draft(stage)
+                data["header"]["note"] = "这段自由文本不得回显"
+                result = check(data)
+                self.assertEqual(result["status"], "draft_checked")
+                self.assertEqual(result["issues"], [])
+                self.assertIn("未保存", result["message"])
+                self.assertEqual(result["totals"], {"quantity": {"卷": "1"}, "weight": {"吨": "0.1"}})
+                text = json.dumps(result, ensure_ascii=False)
+                for hidden in ("自由文本", "演练厂", "虚构货主", "T-009", "orderToken", "saveOrder"):
+                    self.assertNotIn(hidden, text)
+
+    def test_require_upstream_per_line_but_not_forecast(self):
+        questions = set()
+        for stage in ("RECEIVING", "ENTER", "OCONSIGN", "OWNEROUT"):
+            data = draft(stage)
+            del data["header"]["sourceNo"]
+            del data["lines"][0]["sourceBatch"]
+            result = check(data)
+            self.assertEqual([(x["row"], x["field"]) for x in result["issues"]],
+                             [(0, "sourceNo"), (1, "sourceBatch")])
+            self.assertEqual(result["totals"], {})
+            questions.add(result["question"])
+        self.assertEqual(len(questions), 4)
+
+    def test_actuals_are_never_implied(self):
+        for stage in ("ENTER", "OWNEROUT"):
+            data = draft(stage)
+            for value in ("", "计划数", "通知数", "已确认计划", "累计入库量"):
+                data["header"]["evidence"] = value
+                result = check(data)
+                self.assertEqual(result["issues"][0]["field"], "evidence")
+                self.assertIn("实际", result["question"])
+                self.assertEqual(result["totals"], {})
+            accepted = ["过磅单", "签收单", "员工确认实绩"]
+            if stage == "OWNEROUT":
+                accepted.append("实提凭据")
+            for value in accepted:
+                data["header"]["evidence"] = value
+                self.assertEqual(check(data)["issues"], [])
+
+    def test_date_and_missing_details(self):
+        for value in ("", "待定", "今天", "2026-02-29", "2028-02-30", "20280229", "2026-1-5", "2028-02-29T00:00"):
+            data = draft()
+            data["header"]["billDate"] = value
+            data["lines"] = []
+            self.assertEqual([i["field"] for i in check(data)["issues"]], ["billDate", "lines"])
+
+    def test_duplicate_rows_and_leading_zeroes(self):
+        data = draft("ENTER")
+        original = data["lines"][0]
+        data["lines"].append(dict(original, rowId="1", coil="1", sourceBatch="8"))
+        self.assertEqual(check(data)["issues"], [])
+        data["lines"].append(dict(original))
+        result = check(data)
+        self.assertEqual({(i["row"], i["otherRow"], i["field"]) for i in result["issues"]},
+                         {(3, 1, key) for key in ("rowId", "coil", "sourceBatch")})
+        self.assertIn("第3行", result["question"])
+        self.assertEqual(result["totals"], {})
+
+    def test_decimal_exact_and_mixed_units(self):
+        data = draft()
+        line = data["lines"][0]
+        data["lines"].extend([dict(line, rowId="02", coil="002", weight="0.2"),
+                              dict(line, rowId="03", coil="003", weight="150", weightUnit="千克", quantityUnit="件")])
+        self.assertEqual(check(data)["totals"], {"quantity": {"卷": "2", "件": "1"},
+                                                  "weight": {"吨": "0.3", "千克": "150"}})
+        line["weight"] = "123456789012345678901234567890.123"
+        self.assertEqual(check(data)["totals"]["weight"]["吨"], "123456789012345678901234567890.323")
+
+    def test_invalid_values_do_not_report_totals(self):
+        for key, values in (("weight", ("NaN", "1e3", "2吨", "0", "-4", "", "待确认", "9" * 65)),
+                            ("quantity", ("-0.5", "?", "0", "1,000")),
+                            ("quantityUnit", ("吨", "Kg", "公斤", "")),
+                            ("weightUnit", ("卷", "公斤/吨", "件", " ", "kg\nkg"))):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    data = draft()
+                    data["lines"][0][key] = value
+                    result = check(data)
+                    self.assertEqual([i["field"] for i in result["issues"]], [key])
+                    self.assertEqual(result["totals"], {})
+
+    def test_missing_identity_requires_matching(self):
+        data = draft()
+        del data["header"]["companyCode"]
+        data["header"]["warehouseCode"] = " "
+        result = check(data)
+        self.assertEqual((result["status"], result["question"]), ("needs_review", ""))
+        self.assertEqual([x["reason"] for x in result["issues"]], ["待匹配档案"] * 2)
+
+    def test_reject_unknown_mode_untrusted_envelope_and_non_strings(self):
+        for data in ([], {}, dict(draft(), stage="OFORECAST"), dict(draft(), saveOrder=True),
+                     dict(draft(), header={"note": [1]}), dict(draft(), lines="[]"),
+                     dict(draft(), lines=[{"weight": 2.0}]), dict(draft(), lines=[None])):
+            with self.assertRaises(ValueError):
+                check(data)
+
+    def test_one_missing_item_asks_only_about_that_item(self):
+        for stage, field, word in [("ENTER", "origin", "产地"), ("RECEIVING", "product", "品名"),
+                                   ("OWNEROUT", "weight", "重量"), ("ENTER", "sourceWeight", "核销重量")]:
+            data = draft(stage)
+            del data["lines"][0][field]
+            question = check(data)["question"]
+            self.assertIn("第1行", question)
+            self.assertIn(word, question)
+            self.assertNotIn("哪张", question)
+            self.assertEqual(question.count("？"), 1)
+        data = draft("OWNEROUT")
+        del data["header"]["warehouse"]
+        self.assertIn("仓库", check(data)["question"])
+
+    def test_batch_and_coil_match_service_case_rules(self):
+        data = draft("ENTER")
+        row = data["lines"][0]
+        row.update(sourceBatch="Batch-A", coil="COIL-03")
+        data["lines"].append(dict(row, rowId="02", sourceBatch="batch-a", coil="coil-03"))
+        out = check(data)
+        self.assertEqual({i["field"] for i in out["issues"]}, {"sourceBatch", "coil"})
+        self.assertEqual(out["totals"], {})
+
+    def test_unit_totals_stay_exact_but_incompatible_handoff_is_flagged(self):
+        data = draft()
+        row = data["lines"][0]
+        data["lines"].append(dict(row,rowId="02",coil="007",weight="100",weightUnit="千克"))
+        out = check(data)
+        self.assertEqual(out["status"], "needs_review")
+        self.assertEqual(out["totals"]["weight"], {"吨":"0.1","千克":"100"})
+        self.assertIn("单位",out["question"])
+        for value in ("0.1234567","12345678901"):
+            data = draft()
+            data["lines"][0]["weight"] = value
+            out = check(data)
+            self.assertEqual(out["status"], "needs_review")
+            self.assertEqual(out["totals"]["weight"]["吨"], value)
+
+    def test_unexpected_control_or_wrong_stage_field_never_passes(self):
+        for field in ("orderToken","confirm","sourceQuantity","sourceBatch","pageId"):
+            data = draft("RECEIVING")
+            data["header"][field] = "DO_NOT_ECHO"
+            out = check(data)
+            self.assertEqual(out["status"], "needs_review")
+            self.assertNotIn("DO_NOT_ECHO", str(out))
+        data = draft()
+        data["lines"][0]["quantity"] = "1.1"
+        self.assertEqual(check(data)["status"], "needs_review")
+        data = draft()
+        data["header"]["paperNo"] = "A"*31
+        self.assertEqual(check(data)["status"],"needs_review")
+
+    def test_cli_standard_input_and_duplicate_json(self):
+        def run(raw):
+            return subprocess.run([sys.executable, "-B", "-X", "utf8", str(SCRIPT)],
+                                  input=raw, capture_output=True, timeout=15)
+        raw = json.dumps(draft(), ensure_ascii=False).encode()
+        good = run(raw)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(json.loads(good.stdout), check(draft()))
+        for bad in (raw + raw, b'{"stage":"hidden",' + raw[1:], b'\xff', b' ' * 2_097_153):
+            result = run(bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+            self.assertNotIn(b"hidden", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

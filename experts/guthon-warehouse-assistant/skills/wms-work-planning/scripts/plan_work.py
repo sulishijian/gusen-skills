@@ -31,13 +31,14 @@ DEEP = {
     "开不了": ("定位", "状态", "权限", "库存", "配货"),
     "单卡住": ("定位", "状态", "权限"),
     "提货进度": ("提单", "发货", "实提"),
-    "查少货": ("定位", "库存", "追溯"),
+    "查少货": ("定位", "库存"),
     "交班": ("积压", "预警"),
     "忙在哪": ("趋势", "积压"),
 }
 FOLLOW = {
     ("配货", "缺货"): ("锁定", "核对这批货有哪些占用"),
     ("库存", "有锁定"): ("锁定", "查看锁定来源"),
+    ("库存", "有差异"): ("追溯", "从差异行查最近一次变动"),
     ("提单", "临期未提"): ("预警", "核对到期前还没提的数量"),
     ("对账", "有差异"): ("追溯", "从差异行查最近一次变动"),
     ("实提", "已提"): ("出门", "核实同一趟车的出门记录"),
@@ -79,13 +80,12 @@ def personal_line(key, data):
         m = counts["reminded"]
         require(type(m) is int and 0 <= m <= n)
         line += f"，其中 {m} {unit}已进入提醒范围"
-        if m:
-            line += "，优先看这部分"
     return line + "。"
 
 
 def plan(job):
-    require(isinstance(job, dict) and set(job) == {"scope", "snapshot", "goals", "exclude", "brief"})
+    require(isinstance(job, dict) and set(job) - {"brief"} == {"scope", "snapshot", "goals", "exclude"})
+    brief = job.get("brief", True)
     scope, snap, goals = job["scope"], job["snapshot"], job["goals"]
     require(isinstance(scope, dict) and scope.keys() == SCOPE and
             all(isinstance(v, str) and v.strip() == v and v for v in scope.values()))
@@ -95,7 +95,7 @@ def plan(job):
     require(isinstance(role, str) and role in (*ROLES, "未确定"))
     require(isinstance(tasks, dict) and tasks.keys() <= SKILL.keys())
     require(goals and valid_list(goals, set(SKILL) | set(DEEP) | {"我还有啥", "差异追踪", "缺货查因"}))
-    require(type(job["brief"]) is bool and valid_list(job["exclude"], SKILL))
+    require(type(brief) is bool and valid_list(job["exclude"], SKILL))
     exclusions = set(job["exclude"])
     reads, stops, checked, questions = {}, {}, {}, []
     if snap["access"] == "拒绝":
@@ -156,10 +156,12 @@ def plan(job):
                 if item == "定位" or (item == "提单" and goal in ("提货进度", "车等货")):
                     if status != "已核":
                         break
+                if goal == "查少货" and item == "库存" and status == "已核" and checked[item] == "有差异":
+                    schedule("追溯")
                 if goal in ("开不了", "单卡住") and status != "已核":
                     break
     tips = []
-    if not job["brief"] and snap["access"] == "明细":
+    if not brief and snap["access"] == "明细":
         for item in checked.items():
             if item in FOLLOW:
                 target, hint = FOLLOW[item]
@@ -170,7 +172,7 @@ def plan(job):
     if snap["access"] == PERSONAL and replies:
         lines = [replies[key] for key in checked if key in replies]
         if lines:
-            result["本人答复"] = "".join(lines) + "当前只能提供本人待办汇总。"
+            result["本人答复"] = "\n".join(lines)
     return result
 
 

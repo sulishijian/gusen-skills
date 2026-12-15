@@ -52,16 +52,22 @@ def rights(item, default_access=None, *, row=False):
     # Row.status normally describes business state; transport errors still take precedence.
     status, code = (str(item.get(k, "OK")).strip().upper() for k in ("status", "code"))
     denied = {"E_PERMISSION_DENIED", "PERMISSION_DENIED", "FORBIDDEN", "DENIED", "403", "401", "无权", "无权限", "权限不足"}
-    if {status, code} & denied:
+    access = item.get("access", default_access)
+    if ({status, code} & denied or item.get("denied")
+            or any(item.get(k, True) is not True for k in ("authorized", "allowed", "canView", "permitted"))
+            or access == "detail" and any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))):
         return "denied", False
     if (item.get("error") or code not in ("OK", "SUCCESS", "PARTIAL")
             or (not row and status not in ("OK", "SUCCESS", "PARTIAL"))
             or status in ("ERROR", "FAILED", "FAIL", "UNAUTHORIZED", "查询失败", "仅汇总", "SUMMARY")
             or item.get("success", True) is not True or item.get("queryable", True) is not True):
         return "failed", False
+    coverage = item.get("coverage") or {}
     complete = (item.get("complete", default_access is not None) is True and "PARTIAL" not in (status, code)
-                and not item.get("partial") and not (item.get("coverage") or {}).get("unavailableTypes"))
-    return item.get("access", default_access), complete
+                and not any(item.get(k) for k in ("partial", "truncated", "hasMore", "unavailableTypes"))
+                and not (item.get("pagination") or {}).get("hasMore") and coverage.get("complete", True) is True
+                and not coverage.get("partial") and not coverage.get("unavailableTypes"))
+    return access, complete
 
 
 def grants(item, limit, *, source=False):

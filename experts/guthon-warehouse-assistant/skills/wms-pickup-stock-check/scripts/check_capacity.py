@@ -26,11 +26,14 @@ def weight_unit(value):
 
 
 def by_id(rows):
+    if not isinstance(rows, list):
+        raise ValueError("原行和匹配回包均须为数组")
     indexed = {}
     for row in rows:
-        key = row["rowId"]
-        if not isinstance(key, str) or not key.strip() or key in indexed:
-            raise ValueError("原行标识为空或重复，请先核对原行")
+        key = row.get("rowId") if isinstance(row, dict) else None
+        if (not isinstance(key, str) or not key or key != key.strip()
+                or len(key.encode("utf-16-le")) > 128 or key in indexed):
+            raise ValueError("原行标识缺失、无效或重复，请先核对原行")
         indexed[key] = row
     return indexed
 
@@ -42,7 +45,7 @@ def measure(demand, supply, unit):
 MATERIAL_FIELDS = {
     "name": "PARTSNAME_NAME", "spec": "GOODS_SPEC", "grade": "GOODS_MATERIAL",
     "origin": "PRODUCTAREA_NAME", "entryBatch": "GOODS_ENTRYBATCHOLD",
-    "summaryBatch": "SUMGOODS_BATCH",
+    "summaryBatch": "SUMGOODS_BATCH", "coil": "GOODS_CODESTR2",
 }
 SPEC_SYMBOLS = str.maketrans("×＊ｘＸxX", "******", " 　")
 
@@ -54,8 +57,17 @@ def stock_value(field, value):
 
 
 def demand(line, stock, data, unit=None):
-    if line.get("batchReview") or line.get("quantityReview") or line.get("weightReview") or line.get("afterStockKey"):
+    if any(line.get(k) for k in ("batchReview", "quantityReview", "weightReview", "coilReview", "afterStockKey")):
         raise ValueError("原行或选批尚待核实，请重新匹配")
+    stock_type = data.get("stockType")
+    if "coil" in line:
+        coil = line["coil"]
+        if not isinstance(coil, str) or not coil or coil.strip() != coil:
+            raise ValueError("请核对原单卷号，保留前导零")
+        if stock_type not in ("现货发货", "明细发货"):
+            raise ValueError("指定卷号须核实现货或明细发货，不能按汇总库存配货")
+    if stock_type in ("现货发货", "明细发货") and "GOODS_QUALITYFLAG" not in stock:
+        raise ValueError("未返回库存质量状态，请先核实")
     for field, column in MATERIAL_FIELDS.items():
         expected = line.get(field)
         if expected not in (None, "") and stock_value(field, expected) != stock_value(field, stock.get(column)):
@@ -74,6 +86,9 @@ def demand(line, stock, data, unit=None):
 
 
 def availability(stock):
+    flag = stock.get("GOODS_QUALITYFLAG")
+    if isinstance(flag, bool) or flag not in (None, "", 0, "0"):
+        raise ValueError("同一库存存在质量异议或状态未核实，请重新核对")
     for field in ("WAREHOUSE_CODE", "COMPANY_CODE"):
         if stock.get(field) is not None and not isinstance(stock[field], (str, int)):
             raise ValueError("货主或仓库编码待核实")
@@ -83,7 +98,7 @@ def availability(stock):
 
 
 def balance(stock):
-    return (*availability(stock), stock.get("DATA_TIMESTAMP"),
+    return (*availability(stock), stock.get("DATA_TIMESTAMP"), "GOODS_QUALITYFLAG" in stock,
             tuple(stock_value(field, stock.get(column)) for field, column in MATERIAL_FIELDS.items()))
 
 
@@ -104,13 +119,38 @@ def estimate_shortfall(related, lines, rows, data, stock, used_num, used_weight)
     return {"数量": measure(used_num, quantity, count_unit), "重量": measure(used_weight, weight, unit)}
 
 
+def check_access(item, scope):
+    if not isinstance(item, dict):
+        raise ValueError("原行或可供证据格式待核")
+    code = str(item.get("code", "OK")).upper()
+    status = str(item.get("status", "")).upper()
+    flags = ("allowed", "authorized", "canView", "canViewDetail", "detailAllowed", "queryable", "success", "complete")
+    if (code not in ("OK", "SUCCESS") or status in ("ERROR", "FAILED", "DENIED", "FORBIDDEN", "PARTIAL",
+            "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403", "无权", "无权限")
+            or any(item.get(key, True) is not True for key in flags)
+            or any(item.get(key) for key in ("partial", "denied", "error", "truncated"))
+            or item.get("access", "detail") != "detail" or item.get("scope", scope) != scope
+            or any(item.get(k, v) != v for k, v in scope.items())):
+        raise ValueError("明细权限、取数范围或返回状态已变化，请重新核对")
+
+
 def reconcile(data):
+    scope = data.get("scope", {})
+    if not isinstance(scope, dict):
+        raise ValueError("请核实当前范围")
+    check_access(data, scope)
+    if "stockType" in data and data["stockType"] not in ("现货发货", "明细发货", "汇总发货"):
+        raise ValueError("请先核对发货方式")
     lines, rows = by_id(data["lines"]), by_id(data["rows"])
     if not lines or rows.keys() - lines.keys():
         raise ValueError("缺少原行或回包出现额外行号")
     pending, groups, by_stock = {}, {}, {}
     for row_id, line in lines.items():
         row = rows.get(row_id, {})
+        check_access(line, scope)
+        check_access(row, scope)
+        if row.get("stock") is not None:
+            check_access(row["stock"], scope)
         status = row.get("status")
         stock = row.get("stock") if status == "matched" else None
         actual = stock.get("STOCK_KEY") if isinstance(stock, dict) else None
