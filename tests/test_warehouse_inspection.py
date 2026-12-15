@@ -397,5 +397,177 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(self.result()["alerts"], [])
 
 
+    def balances(self):
+        self.source.update(rule="stock", asOf="2026-12-13 09:00", duplicateCoils=True)
+        self.row.update(GOODS_NUM=1, GOODS_WEIGHT="5.0", GOODS_SUPPLYNUM=0, GOODS_SUPPLYWEIGHT="0",
+                        GOODS_SLOCKNUM=1, GOODS_SLOCKWEIGHT="5", GOODS_CODEBILL="M1", COMPANY_CODE="C1",
+                        GOODS_CODESTR2="0017", PRODUCTAREA_NAME="甲厂")
+        other = dict(self.row, GOODS_CODEBILL="M2", LINE="B")
+        self.page.update(totalCount=2, hasMore=True)
+        self.source["pages"].insert(0, dict(self.page, pageNo=2, hasMore=False, rows=[other]))
+        return other
+
+    def test_duplicate_coils_group_by_distinct_stocks_once_across_pages(self):
+        self.balances()
+        self.source["pages"].append(deepcopy(self.page))
+        result = self.result()
+        self.assertEqual(result["status"], "已查全")
+        self.assertEqual(len(result["alerts"]), 1)
+        alert = result["alerts"][0]
+        self.assertEqual(alert["key"], ["0001", "A"])
+        hit = alert["findings"][0]
+        self.assertIn("待核", hit["issue"])
+        self.assertIn("分切", hit["nextCheck"])
+        self.assertEqual((hit["stockCount"], hit["relatedKeys"]), (2, [["0001", "B"]]))
+        self.assertNotIn("0017", json.dumps(result))
+        self.source["duplicateCoils"] = False
+        self.assertFalse(self.result()["alerts"])
+
+    def test_handover_rejects_previous_member_department_or_role(self):
+        other = self.balances()
+        self.scope.update(member="M", department="D", role="R")
+        self.assertNotIn("alerts", self.result())
+        self.source["scope"] = self.scope.copy()
+        self.assertEqual(self.findings()[0]["stockCount"], 2)
+        for dimension in ("member", "department", "role"):
+            for layer in (self.source["scope"], self.source, self.page, other):
+                previous = layer.copy()
+                layer[dimension] = "previous"
+                self.assertNotIn("alerts", self.result())
+                layer.clear()
+                layer.update(previous)
+            self.source["fields"] = {dimension: "SESSION_VALUE"}
+            other["SESSION_VALUE"] = "previous"
+            self.assertNotIn("alerts", self.result())
+            del self.source["fields"], other["SESSION_VALUE"]
+
+    def test_coil_number_alone_never_proves_duplicate_stock(self):
+        other = self.balances()
+        before = other.copy()
+        for change in (dict(COMPANY_CODE="C2"), dict(PRODUCTAREA_NAME="乙厂"), dict(GOODS_CODEBILL="M1"),
+                       dict(GOODS_CODESTR2="17"), dict(GOODS_CODESTR2="0017-1"),
+                       dict(GOODS_NUM=0, GOODS_WEIGHT=0, GOODS_SLOCKNUM=0, GOODS_SLOCKWEIGHT=0)):
+            with self.subTest(change=change):
+                other.update(before, **change)
+                self.assertEqual(self.result()["alerts"], [])
+        for change in (dict(PRODUCTAREA_NAME=""), dict(GOODS_CODESTR2=17), dict(COMPANY_CODE=None),
+                       dict(GOODS_CODEBILL="M1", GOODS_CODESTR2="0002"), dict(GOODS_WEIGHT=0, GOODS_SLOCKWEIGHT=0)):
+            with self.subTest(change=change):
+                other.update(before, **change)
+                self.assertEqual(self.result()["status"], "待核")
+                self.assertEqual(self.result()["alerts"], [])
+
+    def test_coil_conflict_never_combines_partial_mixed_or_withdrawn_evidence(self):
+        other = self.balances()
+        for layer in (self.data, self.source, self.page, other):
+            for flag in (dict(access="denied"), dict(status="仅汇总"), dict(code=403), dict(complete=False),
+                         dict(omittedColumns=["goods_codestr2"]), dict(permittedFacts=[])):
+                with self.subTest(flag=flag):
+                    old = layer.copy()
+                    layer.update(flag)
+                    result = self.result()
+                    self.assertNotEqual(result["status"], "已查全")
+                    self.assertFalse(result.get("alerts"))
+                    layer.clear()
+                    layer.update(old)
+        self.source["asOf"] = "2026-12-13"
+        self.row["SNAPSHOT_DATE"] = "2026-12-13 09:00"
+        other["SNAPSHOT_DATE"] = "2026-12-13 10:00"
+        self.assertNotIn("alerts", self.result())
+        other["SNAPSHOT_DATE"] = self.row["SNAPSHOT_DATE"]
+        self.data["sources"].append(dict(self.source, omittedColumns=["GOODS_CODESTR2"]))
+        self.assertFalse(any(r.get("alerts") for r in inspect_reports(self.data)))
+
+    def test_overlock_keeps_verified_excess_despite_missing_free_quantity(self):
+        self.balances()
+        del self.row["GOODS_SUPPLYNUM"]
+        self.source["fields"] = {"weightLockUnit": "LU"}
+        for page in self.source["pages"]:
+            page["rows"][0].update(LU="公斤", GOODS_SLOCKWEIGHT=5000)
+        self.row.update(GOODS_SLOCKNUM=3, GOODS_SLOCKWEIGHT="5125")
+        result = self.result()
+        self.assertEqual(result["status"], "待核")
+        self.assertEqual(result["alerts"][0]["unverified"], ["qtyFree"])
+        qty, weight, coil = self.findings()
+        self.assertEqual((qty["excess"], weight["excess"], weight["unit"]), ("2", "0.125", "吨"))
+        self.assertEqual(coil["stockCount"], 2)
+        self.row.update(LU="件", GOODS_SLOCKNUM=1)
+        self.assertFalse(any("超实物" in hit["issue"] for hit in self.findings()))
+        self.assertIn("weightLock", self.result()["alerts"][0]["unverified"])
+        self.source["fields"]["qtyLock"] = "GOODS_NUM"
+        self.assertNotIn("alerts", self.result())
+
+    def test_demand_and_free_use_same_weight_conversion(self):
+        self.stock_demand()
+        self.source["fields"]["weightFreeUnit"] = "FU"
+        self.row.update(FU="公斤", GOODS_SUPPLYWEIGHT=5000, Q=0)
+        self.assertEqual(self.findings()[0]["value"], "0.1")
+        self.row["FU"] = "卷"
+        self.assertFalse(self.result()["alerts"])
+        self.assertEqual(self.result()["status"], "待核")
+
+    def test_handover_minutes_start_at_confirmed_pending_transition_not_document_date(self):
+        self.pending_approval()
+        self.source["fields"]["waitSince"] = "STARTED"
+        self.source.update(backlogMinutes=90)
+        self.row["STARTED"] = "2026-12-13 10:30:01"
+        self.assertEqual(len(self.findings()), 2)
+        self.row["STARTED"] = "2026-12-13 10:30:00"
+        self.assertEqual(self.findings()[-1]["waitingMinutes"], 90)
+        self.row["STATE"] = "已审"
+        self.assertEqual(self.result()["alerts"], [])
+        self.row["STATE"] = "等审核"
+        for start in (None, "2026-12-13", "2026-12-13 12:01", "2026-12-13T10:00:00Z"):
+            self.row["STARTED"] = start
+            self.assertEqual(self.result()["status"], "待核")
+            self.assertIn("waitSince", self.result()["alerts"][0]["unverified"])
+            self.assertEqual(len(self.findings()), 2)
+
+    def test_prior_shift_backlog_and_near_expiry_only_on_positive_remaining_dispatch(self):
+        self.source.update(fields={"waitSince": "OPEN_DATE", "expiry": "UNTIL"}, backlogDays=5, noticeDays=2)
+        self.row.update(OCONSIGN_DETAIL_NWEIGHT=0, OPEN_DATE="2026-12-08", UNTIL="2026-12-15")
+        remaining, deadline, backlog = self.findings()
+        self.assertEqual((remaining["metric"], deadline["remainingDays"], backlog["calendarDays"]), ("qty", 2, 5))
+        self.row.update(OCONSIGN_DETAIL_NNUM=0)
+        self.assertEqual(self.result()["alerts"], [])
+        self.row.update(OCONSIGN_DETAIL_NNUM=-1)
+        self.assertEqual(len(self.findings()), 1)
+        self.row.update(OCONSIGN_DETAIL_NNUM=2, OCONSIGN_DETAIL_NWEIGHT=1)
+        self.source.update(noticeDays=1, backlogDays=6)
+        self.assertEqual(len(self.findings()), 2)
+        self.row["UNTIL"] = "2026-12-13"
+        self.assertIn("今日到期", self.findings()[-1]["issue"])
+
+    def test_age_and_expiry_require_real_stock_and_explicit_fields(self):
+        self.balances()
+        self.source.update(duplicateCoils=False, fields=dict(waitSince="IN_DATE", expiry="BEST_BEFORE"),
+                           backlogDays=30, noticeDays=3)
+        for page in self.source["pages"]:
+            page["rows"][0].update(IN_DATE="2026-12-07", BEST_BEFORE="2027-01-01")
+        self.row.update(IN_DATE="2026-11-13", BEST_BEFORE="2026-12-16")
+        expiry, age = self.findings()
+        self.assertEqual((expiry["remainingDays"], age["calendarDays"]), (3, 30))
+        self.row.update(GOODS_NUM=0, GOODS_WEIGHT=0, GOODS_SLOCKNUM=0, GOODS_SLOCKWEIGHT=0)
+        self.assertEqual(self.result()["alerts"], [])
+        self.row.update(GOODS_NUM=1, GOODS_WEIGHT=5)
+        self.page.update(omittedColumns=["BEST_BEFORE"])
+        self.assertEqual(self.result()["status"], "未取齐")
+        self.assertEqual(len(self.findings()), 1)
+        self.assertEqual(self.findings()[0]["calendarDays"], 30)
+
+    def test_bad_thresholds_and_wrong_source_mapping_never_pass_as_clean(self):
+        self.row.update(OCONSIGN_DETAIL_NNUM=0, OCONSIGN_DETAIL_NWEIGHT=0)
+        for change in [dict(backlogDays=False), dict(backlogDays=-1), dict(backlogDays=0.2),
+                       dict(backlogMinutes=5, backlogDays=1), dict(noticeDays=True), dict(noticeDays=2),
+                       dict(backlogDays=2, fields={"waitSince": "OCONSIGN_DATE"}),
+                       dict(noticeDays=1, fields={"expiry": "OCONSIGN_DATE"}),
+                       dict(duplicateCoils=True), dict(tool="wms."), dict(tool="wms.other.external")]:
+            with self.subTest(change=change):
+                data = dict(self.data, sources=[dict(self.source, **change)])
+                self.assertNotEqual(inspect_reports(data)[0]["status"], "已查全")
+        del self.row["PARTSNAME_NUMUNIT"]
+        self.assertEqual(self.result()["status"], "待核")
+
+
 if __name__ == "__main__":
     unittest.main()

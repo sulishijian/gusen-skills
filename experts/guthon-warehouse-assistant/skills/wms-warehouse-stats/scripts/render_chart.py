@@ -150,9 +150,9 @@ def draw(panel, kind, grain=None):
 
 
 def render(report):
-    if report["kind"] not in ("bar", "line") or ("rows" in report) == ("points" in report):
-        raise ValueError("请选择 bar 或 line，提供 rows 或 points 其中一种")
-    by_date = "rows" in report
+    if report["kind"] not in ("bar", "line") or len({"rows", "points", "trendPages"} & report.keys()) != 1:
+        raise ValueError("请选择 bar 或 line，提供 rows、points 或 trendPages 其中一种")
+    by_date = "points" not in report
     panels = aggregate(report) if by_date else [single_series(report)]
     charts = "".join(draw(panel, report["kind"], report["grain"] if by_date else None) for panel in panels)
     missing = any(None in group for panel in panels for group in panel["series"].values())

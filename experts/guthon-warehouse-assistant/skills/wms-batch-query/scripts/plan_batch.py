@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 
@@ -28,34 +29,79 @@ def bill_requests(data):
     return requests
 
 
-def check_item(item, default_size):
+def utf16_length(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def check_dates(start, end):
+    for day in (start, end):
+        if day is not None and (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day):
+            raise ValueError("日期须为有效的 yyyy-MM-dd")
+    if start is not None and end is not None and start > end:
+        raise ValueError("请核对查询日期和先后顺序")
+
+
+def check_bill(operation, filters, cap):
+    operations = cap.get("billOperations", ["FIND", "DETAIL", "LIST", "SUM"])
+    if not isinstance(operations, list) or operation not in operations:
+        raise ValueError("本连接未声明该批量单据操作")
+    if operation in ("FIND", "DETAIL"):
+        required, optional = {"billCode"}, {"billtypeCode"}
+    elif operation in ("LIST", "SUM", "TREND"):
+        required = {"billtypeCode", "startDate", "endDate"}
+        optional = {"warehouseCode"} if cap.get("warehouseCode") is True else set()
+        if cap.get("orgCode") is True and "warehouseCode" in filters:
+            optional.add("orgCode")
+        if operation == "TREND":
+            required.add("grain")
+            grain, grains = filters.get("grain"), cap.get("grains")
+            if grain not in ("day", "week", "month") or not isinstance(grains, list) or grain not in grains:
+                raise ValueError("当前批查不支持该趋势粒度")
+    else:
+        raise ValueError("不支持该单据操作")
+    if not required <= filters.keys() <= required | optional:
+        raise ValueError("单据条件缺失或有当前操作不支持的筛选")
+    for key, value in filters.items():
+        limit = 100 if key == "billtypeCode" else 128
+        if not isinstance(value, str) or not value or value.strip() != value or utf16_length(value) > limit:
+            raise ValueError(f"请核对 {key} 的有效长度和首尾空格")
+    if "startDate" in required:
+        check_dates(filters["startDate"], filters["endDate"])
+
+
+def check_item(item, default_size, cap, page_limit):
     allowed = {"pageId", "operation", "filters", "pageNo", "pageSize"}
     if not isinstance(item, dict) or item.keys() - allowed:
         raise ValueError("批内存在不支持的字段")
     page = item.get("pageId")
     operation = item.get("operation")
     filters = item.get("filters", {})
-    if not isinstance(page, str) or not page.strip() or not isinstance(filters, dict):
+    if not isinstance(page, str) or not page or page.strip() != page or not isinstance(filters, dict):
         raise ValueError("每项须指定页面，filters 须为对象")
     if page == "BILLS":
-        if operation in ("FIND", "DETAIL"):
-            required = {"billCode"}
-        elif operation in ("LIST", "SUM"):
-            required = {"billtypeCode", "startDate", "endDate"}
-        else:
-            raise ValueError("不支持该单据操作")
-        if not required <= filters.keys() <= required | {"billtypeCode"}:
-            raise ValueError("单据条件缺失或有当前操作不支持的筛选")
-        if any(not isinstance(v, str) or not v.strip() or len(v) > 128 for v in filters.values()):
-            raise ValueError("单号及筛选值须保留为非空原文，最长 128 字符")
-    elif page.strip().upper() in ("BATCH", "REPORTS", "SEARCH", "BILLS") or operation not in ("REPORT", "QUERY"):
-        raise ValueError("原生报表只支持只读取数")
-    positive(item.get("pageNo", 1), "pageNo")
-    return positive(item.get("pageSize", default_size), "pageSize", 100)
+        check_bill(operation, filters, cap)
+    else:
+        supported = cap.get("reportOperations", ["REPORT", "QUERY"])
+        if (page.upper() in ("BATCH", "REPORTS", "SEARCH", "BILLS") or operation not in ("REPORT", "QUERY")
+                or not isinstance(supported, list) or operation not in supported):
+            raise ValueError("当前连接不支持该报表只读操作")
+        # Only pair dates belonging to the same report field. Other fields may be snapshots.
+        for key, value in filters.items():
+            if key.endswith("_DATE_START_"):
+                check_dates(value, filters.get(key[:-len("_DATE_START_")] + "_DATE_END_"))
+            elif key.endswith("_DATE_END_"):
+                check_dates(None, value)
+    # Object key order is immaterial. Keep arrays, codes and filter value types exact.
+    canonical = compact(filters, sort_keys=True)
+    if utf16_length(canonical) > 4000:
+        raise ValueError("单项筛选长度超过报表限制")
+    number = positive(item.get("pageNo", 1), "pageNo")
+    size = positive(item.get("pageSize", default_size), "pageSize", page_limit)
+    return size, (page, operation, canonical, number, size)
 
 
-def compact(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+def compact(value, *, sort_keys=False):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=sort_keys)
 
 
 def prepare(data):
@@ -66,7 +112,9 @@ def prepare(data):
         raise ValueError("当前连接未声明兼容的 BATCH")
     limit = min(50, positive(cap.get("maxRequests"), "maxRequests"))
     budget = min(1000, positive(cap.get("maxTotalPageSize"), "maxTotalPageSize"))
-    default_size = positive(cap.get("defaultPageSize", 10), "defaultPageSize", 100)
+    page_limit = min(100, positive(cap.get("maxPageSize", 100), "maxPageSize"))
+    text_limit = min(96000, positive(cap.get("maxFilterLength", 96000), "maxFilterLength"))
+    default_size = positive(cap.get("defaultPageSize", 10), "defaultPageSize", page_limit)
     if "billCodes" in data:
         allowed = {"batch", "billCodes", "billtypeCode", "operation"}
         if data.keys() - allowed:
@@ -85,14 +133,19 @@ def prepare(data):
     wrapper_size = len('{"requests":[]}')
     chars = wrapper_size
     offset = 0
-    for item in requests:
-        cost = check_item(item, default_size)
+    sources = {}
+    for position, item in enumerate(requests, 1):
+        cost, key = check_item(item, default_size, cap, page_limit)
+        if key in sources:
+            sources[key].append(position)
+            continue
+        sources[key] = [position]
         encoded = compact(item)
         # GSS checks Java string length in UTF-16 code units, including JSON punctuation.
-        length = len(encoded.encode("utf-16-le")) // 2
-        if length + wrapper_size > 96000 or cost > budget:
+        length = utf16_length(encoded)
+        if length + wrapper_size > text_limit or cost > budget:
             raise ValueError("单项已超过批量限制")
-        if current and (len(current) >= limit or size + cost > budget or chars + length + 1 > 96000):
+        if current and (len(current) >= limit or size + cost > budget or chars + length + 1 > text_limit):
             batches.append(arguments(offset, current))
             offset += len(current)
             current = []
@@ -102,6 +155,15 @@ def prepare(data):
         current.append(encoded)
         size += cost
     batches.append(arguments(offset, current))
+    # A later input can refer back to an earlier batch. Map only after planning
+    # and keep the legacy output unchanged when every request is unique.
+    if len(sources) < len(requests):
+        indices = list(sources.values())
+        stop = len(indices)
+        for batch in reversed(batches):
+            start = batch["offset"]
+            batch["sourceIndices"] = indices[start:stop]
+            stop = start
     return batches
 
 

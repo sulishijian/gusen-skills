@@ -29,8 +29,11 @@ KILOGRAMS = {"吨": 1000, "t": 1000, "T": 1000, "千克": 1, "公斤": 1, "kg": 
 GAPS = {"dispatch": ("已安排未实提", "实提超安排"), "pickup": ("提单未提完", "实提超需求"),
         "transfer": ("过户预报待执行", "过户量超预报"), "transit": ("调拨到库待核", "实入超实拨")}
 DIMENSIONS = ("project", "account", "org", "warehouse")
+IDENTITY = ("member", "department", "role")
 ERRORS = (ValueError, KeyError, TypeError, AttributeError, InvalidOperation, OverflowError)
-DENY = {"DENIED", "FORBIDDEN", "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403"}
+DENY = {"DENIED", "FORBIDDEN", "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403",
+        "无权", "无权限", "权限不足"}
+WMS_TOOL = re.compile(r"wms\.[A-Za-z][A-Za-z0-9_]*")
 PRIVATE = re.compile(
     r"手机|电话|证件|身份证|联系方式|地址|备注|司机|车牌|车号|经办人|操作员|姓名|联系人|提货人|密码|令牌|密钥|邮箱|"
     r"PHONE|MOBILE|CONTACT|TEL(?:EPHONE)?(?:NO|NUM|NUMBER)?$|EMAIL|IDCARD|IDNUMBER|IDNO$|"
@@ -65,15 +68,15 @@ def limits(data, source, scope):
     # An explicit restriction on a job, page or row overrides old detail on that page.
     flags = set()
     for item in evidence(data, source):
-        access = str(item.get("access", "detail")).lower()
-        code, status = (str(item.get(k, "OK")).upper() for k in ("code", "status"))
+        access = str(item.get("access", "detail")).strip().lower()
+        code, status = (str(item.get(k, "OK")).strip().upper() for k in ("code", "status"))
         if {access.upper(), code, status} & DENY:
             return {"无权"}
         if source["rule"] == "fee" and access != "summary" and "permittedFacts" in item:
             facts = item["permittedFacts"]
             if not isinstance(facts, list) or "金额" not in facts:
                 flags.add("仅汇总")
-        if access == "summary":
+        if access == "summary" or status in ("SUMMARY", "仅汇总"):
             flags.add("仅汇总")
         elif access == "unavailable":
             flags.add("未接入")
@@ -82,9 +85,9 @@ def limits(data, source, scope):
         if (item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items())
                 or item.get("pageId", source.get("pageId")) != source.get("pageId")
                 or item.get("success", True) is not True or item.get("error") or item.get("queryable", True) is not True
-                or code not in ("OK", "SUCCESS", "PARTIAL") or status in ("ERROR", "FAILED", "FAILURE")
+                or code not in ("OK", "SUCCESS", "PARTIAL") or status in ("ERROR", "FAILED", "FAILURE", "FAIL", "查询失败")
                 or ((item is data or item is source) and status not in ("OK", "SUCCESS", "PARTIAL"))
-                or ("tool" in item and not text(item["tool"]).startswith("wms."))):
+                or ("tool" in item and not WMS_TOOL.fullmatch(text(item["tool"])))):
             flags.add("待核")
         if (item.get("complete", True) is not True or item.get("partial") or "PARTIAL" in (status, code)
                 or (item.get("coverage") or {}).get("unavailableTypes")):
@@ -132,7 +135,7 @@ def converted(value, unit, target, kind):
     return value * KILOGRAMS[unit] / KILOGRAMS[target]
 
 
-def demand_risk(source, get, kind):
+def demand_risk(source, get, kind, free):
     # Compare once per authorized balance, never sum copies of that balance.
     require(source.get("demandVerified") is True and source["demandAsOf"] == source["asOf"])
     field = "demand" + kind.title()
@@ -140,7 +143,6 @@ def demand_risk(source, get, kind):
     with localcontext() as ctx:
         ctx.prec = 120
         need = converted(number(get(field)), text(get(field + "Unit")), unit, kind)
-        free = number(get(kind + "Free"))
         require(need >= 0 and 0 <= free <= number(get(kind)))
         if need <= free:
             return []
@@ -167,6 +169,9 @@ def fields_for(source):
     if rule == "stock":
         columns.update(qtyFree="GOODS_SUPPLYNUM", weightFree="GOODS_SUPPLYWEIGHT",
                        qtyLock="GOODS_SLOCKNUM", weightLock="GOODS_SLOCKWEIGHT")
+        if source.get("duplicateCoils"):
+            columns.update(coil="GOODS_CODESTR2", stockCode="GOODS_CODEBILL",
+                           ownerCode="COMPANY_CODE", origin="PRODUCTAREA_NAME")
     if rule == "vehicle":
         columns["warehouse"] = "QUEUE_WAREHOUSENAME"
     if rule == "transit":
@@ -176,18 +181,43 @@ def fields_for(source):
     return columns
 
 
+def stock_metric(source, get, kind, missing, incomplete):
+    # 可供缺失仍可用已核实的同口径总锁定与实物核对，分项锁定绝不相加。
+    physical, unit = number(get(kind)), text(get(kind + "Unit"))
+    results, amounts = [], {}
+    with localcontext() as ctx:
+        ctx.prec = 120
+        for suffix, label in (("", "实物"), ("Free", "可供"), ("Lock", "总锁定")):
+            field = kind + suffix
+            try:
+                current = physical if not suffix else number(get(field))
+                if suffix and field + "Unit" in source.get("fields", {}):
+                    current = converted(current, text(get(field + "Unit")), unit, kind)
+                amounts[field] = current
+            except ERRORS:
+                missing.append(field)
+                continue
+            if current < 0 or (physical >= 0 and current > physical):
+                issue = label + ("为负待核" if current < 0 else "超实物待核")
+                finding = {"issue": issue, "metric": kind, "value": str(current),
+                           "physical": str(physical), "unit": unit}
+                if 0 <= physical < current:
+                    finding["excess"] = str(current - physical)
+                results.append(finding)
+        demand = "demand" + kind.title()
+        if demand in source.get("fields", {}):
+            try:
+                require(not incomplete and not results and len(amounts) == 3)
+                results.extend(demand_risk(source, get, kind, amounts[kind + "Free"]))
+            except ERRORS:
+                missing.append(demand)
+    return results
+
+
 def inspect_metric(rule, get, kind, plan_unit=False):
     value = number(get(kind))
-    if rule == "stock":
-        results = []
-        unit = text(get(kind + "Unit"))
-        free, locked = number(get(kind + "Free")), number(get(kind + "Lock"))
-        for label, current in (("实物", value), ("可供", free), ("总锁定", locked)):
-            if current < 0 or (value >= 0 and current > value):
-                issue = label + ("为负待核" if current < 0 else "超实物待核")
-                results.append({"issue": issue, "metric": kind, "value": str(current),
-                                "physical": str(value), "unit": unit})
-        return results
+    if rule != "ledger":
+        text(get(kind + "Unit"))
     if rule in ("pickup", "transfer", "transit"):
         with localcontext() as ctx:
             ctx.prec = 120
@@ -215,6 +245,56 @@ def inspect_metric(rule, get, kind, plan_unit=False):
     return [item]
 
 
+def live_balance(get):
+    qty, weight = number(get("qty")), number(get("weight"))
+    require(qty >= 0 and weight >= 0)
+    text(get("qtyUnit"))
+    text(get("weightUnit"))
+    return qty > 0 or weight > 0
+
+
+def timing_checks(source, get, end, results, missing):
+    """Only called for unresolved work or confirmed live balances."""
+    rule = source["rule"]
+    fields = source.get("fields", {})
+    if rule == "pickup" or rule in ("stock", "dispatch") and ("noticeDays" in source or "expiry" in fields):
+        try:
+            require(rule == "pickup" or "expiry" in fields)
+            expiry = day(get("expiry"))
+            remaining = (expiry - end).days
+            if remaining <= source.get("noticeDays", 0):
+                name, check = {
+                    "pickup": ("提单", "核对有效期变更、已安排和实际提走量"),
+                    "dispatch": ("发货通知", "核对延期、取消及实提记录"),
+                    "stock": ("在库物资", "核对批次、保质期及最新质检记录"),
+                }[rule]
+                label = "已过期" if remaining < 0 else "今日到期" if remaining == 0 else "临期"
+                results.append({"issue": name + label, "remainingDays": remaining, "expiry": expiry.isoformat(),
+                                "asOf": end.isoformat(), "nextCheck": check})
+        except ERRORS:
+            missing.append("expiry")
+    if "backlogDays" not in source and "backlogMinutes" not in source:
+        return
+    try:
+        # 进入待办的时间独立于开单时间。库龄另按已核实的在库起算日。
+        since = get("waitSince")
+        if "backlogMinutes" in source:
+            now, start = local_time(source["asOf"]), local_time(since)
+            require(now.date() == end and start <= now)
+            elapsed, limit = (now - start) // timedelta(minutes=1), source["backlogMinutes"]
+            timing = dict(waitingMinutes=elapsed, thresholdMinutes=limit, asOf=now.isoformat(), since=start.isoformat())
+        else:
+            start = day(since)
+            require(start <= end)
+            elapsed, limit = (end - start).days, source["backlogDays"]
+            timing = dict(calendarDays=elapsed, thresholdDays=limit, asOf=end.isoformat(), since=start.isoformat())
+        if elapsed >= limit:
+            label = "库龄达到提醒阈值" if rule == "stock" else "未结积压待核"
+            results.append({"issue": label, **timing})
+    except ERRORS:
+        missing.append("waitSince")
+
+
 def inspect_row(source, get, end, missing=None, partial=False):
     if missing is None:
         missing = []
@@ -232,6 +312,7 @@ def inspect_row(source, get, end, missing=None, partial=False):
                 results.extend(deadline_risk(source, get, end))
             except ERRORS:
                 missing.append("deadline")
+        timing_checks(source, get, end, results, missing)
         return results
     if rule == "fee":
         value = number(get("value"))
@@ -240,18 +321,13 @@ def inspect_row(source, get, end, missing=None, partial=False):
     results = []
     for kind in ("qty", "weight"):
         try:
-            metrics = inspect_metric(rule, get, kind, "plan" + kind.title() + "Unit" in source.get("fields", {}))
+            if rule == "stock":
+                metrics = stock_metric(source, get, kind, missing, partial)
+            else:
+                metrics = inspect_metric(rule, get, kind, "plan" + kind.title() + "Unit" in source.get("fields", {}))
             results.extend(metrics)
         except ERRORS:
             missing.append(kind)
-            continue
-        demand = "demand" + kind.title()
-        if rule == "stock" and demand in source.get("fields", {}):
-            try:
-                require(not partial and not metrics)
-                results.extend(demand_risk(source, get, kind))
-            except ERRORS:
-                missing.append(demand)
     if rule == "ledger":
         try:
             discrepancies = page_number(get("differences"))
@@ -260,16 +336,15 @@ def inspect_row(source, get, end, missing=None, partial=False):
                 results.append({"issue": "台账明细差异待核", "value": discrepancies, "unit": "条"})
         except ERRORS:
             missing.append("differences")
-    if rule == "pickup" and any(Decimal(item["value"]) > 0 for item in results):
+    if rule in GAPS and results and all(Decimal(item["value"]) > 0 for item in results):
+        timing_checks(source, get, end, results, missing)
+    if rule == "stock" and ("expiry" in source.get("fields", {}) or any(
+            k in source for k in ("noticeDays", "backlogDays", "backlogMinutes"))):
         try:
-            expiry = day(get("expiry"))
-            remaining = (expiry - end).days
-            if remaining <= source.get("noticeDays", 0):
-                results.append({"issue": "提单已过期" if remaining < 0 else "提单今日到期" if remaining == 0
-                                else "提单临期", "remainingDays": remaining, "expiry": expiry.isoformat(),
-                                "asOf": end.isoformat(), "nextCheck": "核对有效期变更、已安排和实际提走量"})
+            if live_balance(get):
+                timing_checks(source, get, end, results, missing)
         except ERRORS:
-            missing.append("expiry")
+            missing.append("physical")
     return results
 
 
@@ -302,7 +377,9 @@ def get_pages(source, scope):
 
 def check_scope(row, columns, scope, verified):
     require(row.get("scope", scope) == scope and row.get("access", "detail") == "detail")
-    for dim in DIMENSIONS:
+    for dim in (*DIMENSIONS, *IDENTITY):
+        if dim not in scope:
+            continue
         require(row.get(dim, scope[dim]) == scope[dim])
         # A caller-supplied alias or filter cannot hide a conflicting native dimension.
         native = {"warehouse": ("WAREHOUSE_NAME", "QUEUE_WAREHOUSENAME", "仓库", "仓库名称"),
@@ -320,7 +397,42 @@ def check_scope(row, columns, scope, verified):
         require("date" in verified)
 
 
-def inspect_source(source, scope, incomplete=False, job=None):
+def validate_checks(source, columns, end):
+    rule = source["rule"]
+    if "asOf" in source and (rule in GAPS or "backlogDays" in source):
+        require(day(source["asOf"]) == end)
+    if "noticeDays" in source:
+        require(rule in ("pickup", "dispatch", "stock"))
+        require(type(source["noticeDays"]) is int and source["noticeDays"] >= 0)
+    if "noticeDays" in source or "expiry" in source.get("fields", {}):
+        require(rule == "pickup" or rule in ("stock", "dispatch") and "expiry" in source.get("fields", {}))
+        require(columns["expiry"] not in (columns["date"], TEMPLATES[rule][0], columns.get("waitSince")))
+    backlog = [k for k in ("backlogDays", "backlogMinutes") if k in source]
+    if backlog:
+        require(len(backlog) == 1 and (rule in STATE or rule in GAPS or rule == "stock"))
+        threshold = source[backlog[0]]
+        require(type(threshold) is int and threshold >= 0)
+        require(columns["waitSince"] not in {columns["date"], TEMPLATES[rule][0], columns.get("deadline")})
+    if "duplicateCoils" in source:
+        require(rule == "stock" and type(source["duplicateCoils"]) is bool)
+    if rule == "stock":
+        metrics = [columns[k + suffix] for k in ("qty", "weight") for suffix in ("", "Free", "Lock")]
+        if source.get("duplicateCoils"):
+            metrics.extend(columns[k] for k in ("ownerCode", "origin", "coil", "stockCode"))
+        require(len(set(metrics)) == len(metrics))
+
+
+def record_coil(get, key, identities, groups):
+    if not live_balance(get):
+        return
+    # 空余量和负库存不作重复在库证据；件重一边为零时先核实实物状态。
+    require(number(get("qty")) > 0 and number(get("weight")) > 0)
+    owner, origin, coil, stock = (text(get(k)) for k in ("ownerCode", "origin", "coil", "stockCode"))
+    require(identities.setdefault((owner, stock), (origin, coil)) == (origin, coil))
+    groups.setdefault((owner, origin, coil), {}).setdefault(stock, key)
+
+
+def inspect_source(source, scope, incomplete=False, job=None, omitted=None):
     rule = source["rule"]
     require(rule in TEMPLATES and source["scope"] == scope)
     for dim in scope:
@@ -333,7 +445,7 @@ def inspect_source(source, scope, incomplete=False, job=None):
     require(source.get("success", True) is True and not source.get("error")
             and source.get("queryable", True) is True)
     if "tool" in source:
-        require(text(source["tool"]).startswith("wms."))
+        require(WMS_TOOL.fullmatch(text(source["tool"])))
     if access == "summary":
         result = {"status": "仅汇总"}
         count = source.get("exceptionCount")
@@ -357,9 +469,9 @@ def inspect_source(source, scope, incomplete=False, job=None):
         safe_field(field, allow_money=rule == "fee" and kind == "value")
     verified = source.get("filtered", [])
     require(isinstance(verified, list) and set(verified) <= {"warehouse", "org", "date"})
-    days = source.get("noticeDays", 0)
-    require(type(days) is int and days >= 0)
     columns = fields_for(source)
+    end = date.fromisoformat(scope["end"])
+    validate_checks(source, columns, end)
     if rule == "stock":
         declared = {k for k in ("demandQty", "demandWeight") if k in columns}
         if declared or "demandVerified" in source or "demandAsOf" in source:
@@ -368,8 +480,8 @@ def inspect_source(source, scope, incomplete=False, job=None):
             require(len({columns[k] for k in declared} - used) == len(declared))
         verified = [*verified, "date"]
     pages, partial = get_pages(source, scope)
-    by_key, alerts, unknown = {}, [], 0
-    end = date.fromisoformat(scope["end"])
+    by_key, alerts, unknown = {}, {}, 0
+    snapshot = None
     for page_no in sorted(pages):
         for row in pages[page_no]:
             # A mismatched dimension invalidates the whole source, including prior hits.
@@ -378,6 +490,10 @@ def inspect_source(source, scope, incomplete=False, job=None):
                 for field in {"SNAPSHOT_DATE", columns["date"]} & row.keys():
                     actual, expected = row[field], source["asOf"]
                     require(day(actual) == end)
+                    if len(actual) > 10:
+                        observed = datetime.fromisoformat(actual)
+                        require(snapshot is None or observed == snapshot)
+                        snapshot = observed
                     if min(len(actual), len(expected)) > 10:
                         require(datetime.fromisoformat(actual) == datetime.fromisoformat(expected))
             try:
@@ -391,42 +507,73 @@ def inspect_source(source, scope, incomplete=False, job=None):
                     by_key[key] = None
             else:
                 by_key[key] = row
-    omitted = set()
-    for part in evidence(job or {}, source):
-        items = part.get("omittedColumns", [])
-        require(isinstance(items, list))
-        omitted.update(text(x.get("name") if isinstance(x, dict) else x) for x in items)
-    require(not omitted.intersection(keys))
-    if omitted.intersection(columns.values()):
+    omitted = omitted if omitted is not None else omissions(job or {}, source)
+    require(not omitted.intersection(k.casefold() for k in keys))
+    if omitted.intersection(k.casefold() for k in columns.values()):
         partial = True
     demand_incomplete = partial or incomplete or bool(unknown)
+    identities, groups, incomplete_fields = {}, {}, {}
+    check_coils = source.get("duplicateCoils") and not demand_incomplete
+    coil_incomplete = False
     for key, row in by_key.items():
         try:
             require(row is not None)
             def value(field):
-                require(columns[field] not in omitted)
+                require(columns[field].casefold() not in omitted)
                 return row[columns[field]]
             missing = []
             findings = inspect_row(source, value, end, missing, demand_incomplete)
+            if check_coils:
+                try:
+                    record_coil(value, key, identities, groups)
+                except ERRORS:
+                    missing.append("duplicateCoils")
+                    coil_incomplete = True
             if missing:
                 unknown += 1
+                incomplete_fields[key] = missing
             if findings:
-                alert = {"key": list(key), "findings": findings}
-                if missing:
-                    alert["unverified"] = missing
-                alerts.append(alert)
+                alerts[key] = {"key": list(key), "findings": findings}
         except ERRORS:
             unknown += 1
-    return {"status": "未取齐" if partial else "待核" if unknown else "已查全", "alerts": alerts,
+            coil_incomplete = True
+    if check_coils and not coil_incomplete:
+        for stocks in groups.values():
+            if len(stocks) < 2:
+                continue
+            first, *other = stocks.values()
+            alert = alerts.setdefault(first, {"key": list(first), "findings": []})
+            alert["findings"].append({"issue": "同卷号多码单在库待核", "stockCount": len(stocks),
+                                      "relatedKeys": [list(k) for k in other],
+                                      "nextCheck": "核对分切、分批、过户和原码单，不直接合并或判重入库"})
+    for key in alerts.keys() & incomplete_fields.keys():
+        alerts[key]["unverified"] = incomplete_fields[key]
+    return {"status": "未取齐" if partial else "待核" if unknown else "已查全", "alerts": list(alerts.values()),
             "unresolved": unknown}
+
+
+def omissions(data, source):
+    omitted = set()
+    for part in evidence(data, source):
+        items = part.get("omittedColumns", [])
+        require(isinstance(items, list))
+        omitted.update(text(x.get("name") if isinstance(x, dict) else x).casefold() for x in items)
+        if "permittedFacts" in part:
+            facts = part["permittedFacts"]
+            require(isinstance(facts, list))
+            if "货主" not in facts:
+                owner = source.get("fields", {}).get("ownerCode", "COMPANY_CODE")
+                omitted.update(("company_code", "company_name", "货主", "货主编码", text(owner).casefold()))
+    return omitted
 
 
 def inspect_reports(data):
     scope = data["scope"]
-    require(set(scope) == {*DIMENSIONS, "start", "end"} and all(text(v) for v in scope.values()))
+    required = {*DIMENSIONS, "start", "end"}
+    require(required <= set(scope) <= required.union(IDENTITY) and all(text(v) for v in scope.values()))
     require(date.fromisoformat(scope["start"]) <= date.fromisoformat(scope["end"]))
     require(isinstance(data["sources"], list) and data["sources"])
-    reports, used, restrictions = [], set(), {}
+    reports, used, restrictions, withheld = [], set(), {}, {}
     for source in data["sources"]:
         if not isinstance(source, dict):
             continue
@@ -437,6 +584,8 @@ def inspect_reports(data):
                 continue
         try:
             flags = limits(data, source, scope)
+            if not flags.intersection({"无权", "仅汇总", "未接入", "待核"}):
+                withheld.setdefault(page_id, set()).update(omissions(data, source))
         except ERRORS:
             flags = {"待核"}
         restrictions.setdefault(page_id, set()).update(flags)
@@ -449,7 +598,8 @@ def inspect_reports(data):
             elif "仅汇总" in flags and source.get("access") != "summary":
                 result = {"status": "仅汇总"}
             else:
-                result = inspect_source(source, scope, "未取齐" in flags, data)
+                omitted = withheld.get(source.get("pageId"), set()) | withheld.get((source["rule"],), set())
+                result = inspect_source(source, scope, "未取齐" in flags, data, omitted)
                 if "未取齐" in flags:
                     result.pop("exceptionCount", None)
                     if "alerts" in result:

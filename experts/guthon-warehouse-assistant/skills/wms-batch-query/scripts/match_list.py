@@ -47,10 +47,11 @@ def match_list(data):
     if not isinstance(filters, dict):
         raise ValueError("请提供实际清单筛选对象")
     many = "billCodes" in filters
+    dimensions = {}
     mode = "FIND_MANY" if many else "LIST"
     bill_type = filters.get("billtypeCode")
     if not many or "billtypeCode" in filters:
-        if not isinstance(bill_type, str) or not bill_type.strip():
+        if not isinstance(bill_type, str) or not bill_type.strip() or bill_type != bill_type.strip():
             raise ValueError("请核对类型编码")
     if many:
         batch = filters["billCodes"]
@@ -59,10 +60,16 @@ def match_list(data):
                 or set(batch) != hits.keys()):
             raise ValueError("FIND_MANY 仅核对本批完整单号及可选的同一类型")
     else:
-        if filters.keys() != {"billtypeCode", "startDate", "endDate"}:
+        for key, column in (("warehouseCode", "WAREHOUSE_CODE"), ("orgCode", "ORG_CODE")):
+            if key in filters:
+                value = filters[key]
+                if not isinstance(value, str) or not value or value.strip() != value or "warehouseCode" not in filters:
+                    raise ValueError("请核对仓库及所属机构编码")
+                dimensions[column] = value
+        if filters.keys() - {"warehouseCode", "orgCode"} != {"billtypeCode", "startDate", "endDate"}:
             raise ValueError("清单须限定一种类型和起止日期，含其他筛选的请求请按原报表核对")
         start, end = date.fromisoformat(filters["startDate"]), date.fromisoformat(filters["endDate"])
-        if start > end:
+        if start > end or start.isoformat() != filters["startDate"] or end.isoformat() != filters["endDate"]:
             raise ValueError("请核对查询起止日期")
     pages = data["pages"]
     if not isinstance(pages, list) or not pages:
@@ -70,11 +77,27 @@ def match_list(data):
     seen_pages, seen_rows = {}, {}
     blocks = set()
     scope = None
+    counts = None
     for page in pages:
         if page.get("code") not in ("OK", "PARTIAL") or page.get("mode") != mode:
             raise ValueError("清单未成功，按原返回原因处理；权限拒绝时停止该范围")
-        if page["code"] == "PARTIAL" or (page.get("coverage") or {}).get("unavailableTypes"):
+        coverage = page.get("coverage", {})
+        if not isinstance(coverage, dict):
+            raise ValueError("清单未返回有效的覆盖信息")
+        if page["code"] == "PARTIAL" or coverage.get("unavailableTypes", []) != []:
             blocks.add("数据覆盖不完整")
+        # A partial response can hide restricted types entirely, even when unavailableTypes is empty.
+        current = (coverage.get("visibleTypes"), coverage.get("queriedTypes"))
+        if "visibleTypes" in coverage or "queriedTypes" in coverage:
+            visible, queried = current
+            if (any(type(v) is not int or v < 1 for v in current)
+                    or queried != visible or (bill_type and visible != 1)):
+                blocks.add("单据类型覆盖待核")
+        if counts is not None and counts != current:
+            blocks.add("跨页覆盖范围变化")
+        counts = current
+        if (dimensions or "appliedFilters" in page) and page.get("appliedFilters") != filters:
+            raise ValueError("清单回传的筛选范围不一致或缺失")
         paging = page["pagination"]
         number = integer(paging["pageNo"], 1)
         size = integer(paging["pageSize"], 1)
@@ -113,6 +136,8 @@ def match_list(data):
                     raise ValueError("返回单号不在本批范围内")
             else:
                 check_date(row, basis, start, end)
+                if any(row.get(column) != expected for column, expected in dimensions.items()):
+                    raise ValueError("返回单头不属于已选仓库或机构")
             # 只在出现同号候选时序列化，保留原始字段和类型的精确比对。
             if code not in seen_rows:
                 seen_rows[code] = row

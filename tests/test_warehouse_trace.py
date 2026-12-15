@@ -143,7 +143,8 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn("经办人", row)
         page["permittedFacts"] = ["金额"]
         self.assertEqual(trace(request(page))["时间线"][0]["金额"], "45 元")
-        for flags in [dict(name="新名称", access="denied"), dict(success=False), dict(queryable=False)]:
+        for flags in [dict(name="新名称", access="denied"), dict(success=False), dict(queryable=False),
+                      dict(allowed=False), dict(authorized=False), dict(canViewDetail=False), dict(denied=True)]:
             self.assertFalse(trace(request(page, dict(page, **flags)))["时间线"])
         with self.assertRaises(ValueError):
             trace(request(dict(page, org="其他机构")))

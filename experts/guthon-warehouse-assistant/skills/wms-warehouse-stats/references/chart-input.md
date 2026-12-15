@@ -2,6 +2,30 @@
 
 在技能目录运行 `python -B scripts/render_chart.py 输入.json 输出.html`。输入 UTF-8，输出用新路径。只取本次获准的必要字段。脚本离线，项目、仓库、状态、业务日期和原单位由调用方核实。
 
+## 直接使用趋势回包
+
+同一项目、员工、库点、期间和日期口径下，用 TREND 的原始分页直接生成张数图。先按已确认的提问填入条件，再将每种单据的成功页按顺序放进 pages。批量查询取子项 result。没有仓库限定才省略 warehouseCode 和 orgCode，系统日期须标注 SYSTEM_DATE。确认有导出权限才生成文件。
+
+```json
+{
+  "kind": "line", "title": "入库单量", "scope": "示例东库 · 2026-12-01 至 2026-12-03 · 业务日期",
+  "metric": "bills", "grain": "day", "dateBasis": "BILL_DATE",
+  "warehouseCode": "01", "orgCode": "A", "start": "2026-12-01", "end": "2026-12-03",
+  "trendPages": [{"group": "入库", "billtypeCode": "DEMO", "pages": [{
+    "mode": "TREND", "code": "OK", "dateBasis": "BILL_DATE", "dateField": "BILL_DATE",
+    "appliedFilters": {"billtypeCode": "DEMO", "warehouseCode": "01", "orgCode": "A", "grain": "day", "startDate": "2026-12-01", "endDate": "2026-12-03"},
+    "coverage": {"queriedTypes": 1, "visibleTypes": 1, "unavailableTypes": []},
+    "pagination": {"pageNo": 1, "pageSize": 100, "totalCount": 2, "hasMore": false},
+    "items": [
+      {"PERIOD_START": "2026-12-01", "PERIOD_END": "2026-12-01", "BILL_COUNT": 4},
+      {"PERIOD_START": "2026-12-03", "PERIOD_END": "2026-12-03", "BILL_COUNT": 2}
+    ]
+  }]}]
+}
+```
+
+本例已取齐全部两行，三天分别为 4、0、2 张。每一组的筛选、日期、覆盖、页码、周期和张数都会核对。缺页、错库或重复时停止绘图，保留未核实范围。不得把汇总数当成逐张明细来补齐。
+
 ## 已有分组数据
 
 同口径、单单位按展示顺序传一组，日期升序。数值用数字，零传 `0`，缺数传 `null`。
@@ -15,6 +39,7 @@
   "kind": "line",
   "title": "入库、实提每周单量",
   "scope": "示例项目 · 东仓 · 2026-12-01 至 2026-12-10 · 业务日期 · 已审核",
+  "warehouseCode": "01", "orgCode": "A",
   "metric": "bills",
   "grain": "week",
   "start": "2026-12-01",
@@ -22,13 +47,14 @@
   "groups": ["入库", "实提"],
   "gaps": [{"group": "实提", "start": "2026-12-09", "end": "2026-12-10"}],
   "rows": [
-    {"group": "入库", "date": "2026-12-01", "id": "入库-001"},
-    {"group": "入库", "date": "2026-12-01", "id": "入库-001"},
-    {"group": "实提", "date": "2026-12-02", "id": "实提-001"}
+    {"group": "入库", "date": "2026-12-01", "id": "入库-001", "WAREHOUSE_CODE": "01", "ORG_CODE": "A"},
+    {"group": "入库", "date": "2026-12-01", "id": "入库-001", "WAREHOUSE_CODE": "01", "ORG_CODE": "A"},
+    {"group": "实提", "date": "2026-12-02", "id": "实提-001", "WAREHOUSE_CODE": "01", "ORG_CODE": "A"}
   ]
 }
 ```
 
+- `scope` 仅供展示。按库统计须传 `warehouseCode`，限定机构时同时传 `orgCode`。每行保留来源里的 `WAREHOUSE_CODE` 和已限定的 `ORG_CODE`，也可用对应的 `warehouseCode` 和 `orgCode`。编码按字符串精确核对，保留前导零。缺列、别名冲突或范围不符时停止汇总，不得用筛选值补造来源列。未限定库点时可省略这些字段。
 - 每次一个指标。图形 `line` 或 `bar`，粒度 `day`、`week`、`month`，日期 YYYY-MM-DD。列齐互斥业务组。示例首周入库、实提各 1 张，次周入库 0 张、实提缺数。
 - `bills` 用项目内唯一单头字符串 `id`，同单多行用同一键。`quantity` 件数、`weight` 重量用唯一明细键，另传原单位与数值，如 `{"group":"入库","date":"2026-12-01","id":"入库-001-01","unit":"吨","value":"1.025"}`。同键相同记录只计一次，冲突先核对。多仓重叠分别统计，合计按合并后的唯一键重算。
 - `gaps` 必填，确认覆盖完整才传 `[]`。缺口含首尾，省略 `group` 或 `unit` 分别覆盖全部业务或单位。指定单位须在可见行中出现，如只缺千克数据，传 `{"group":"入库","unit":"千克","start":"2026-12-09","end":"2026-12-10"}`，吨数仍可统计。单位未知排除不完整行并标全单位缺口。件重结果全空时直接说明实际范围，不猜单位。

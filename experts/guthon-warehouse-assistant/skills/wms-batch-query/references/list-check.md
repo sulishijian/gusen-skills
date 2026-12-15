@@ -10,9 +10,11 @@
 {"pageId":"BILLS","operation":"FIND_MANY","filters":"{\"billCodes\":[\"0001\",\"0002\"],\"billtypeCode\":\"示例类型\"}","pageNo":"1","pageSize":"100"}
 ```
 
-按 `items` 的 `BILL_CODE`、`BILL_TYPE_CODE` 对回原行，不按数组位置。整批共用 `pagination`，默认每页 100 条。核对 `totalCount` 和 `hasMore`，跨页同号多条待选。取齐前不判缺，PARTIAL 只报已查到的候选。
+按 `items` 的 `BILL_CODE`、`BILL_TYPE_CODE` 对回原行，不按数组位置。整批共用 `pagination`，默认每页 100 条。核对 `totalCount` 和 `hasMore`，跨页同号多条待选。取齐前不判缺。PARTIAL 即使未列出不可查的类型也只报可见候选，不依据覆盖信息推断受限业务。覆盖范围变化时停止合并。
 
 ## 单类型 LIST
+
+核对指定仓库时使用支持的 warehouseCode，必要时连同 orgCode 一起传。每页 appliedFilters 必须与原筛选完全相同。逐行核对 WAREHOUSE_CODE 和已选的 ORG_CODE，缺列、错库或换机构均停止汇总。不要把这些条件放进 FIND_MANY 或 DETAIL。
 
 仅用已核实的起止日期、类型与日期口径。业务日期用 `BILL_DATE`，系统日期可投影到同名列或返回 `SYSTEM_DATE`。两列并存须在系统日期口径下一致。缺日期、越界或 `DATE_BASIS` 矛盾时停止完整性判断。
 

@@ -96,6 +96,142 @@ class ExpertTests(unittest.TestCase):
         cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50, "maxTotalPageSize": 1000}
         plan = prepare({"batch": cap, "billCodes": [f"{n:04d}" for n in range(51)]})
         self.assertEqual([len(json.loads(x["arguments"]["filters"])["requests"]) for x in plan], [50, 1])
+        self.assertEqual([p["offset"] for p in plan], [0, 50])
+        self.assertTrue(all(p.keys() == {"offset", "arguments"} for p in plan))
+
+    def test_batch_duplicate_details_restore_global_positions(self):
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 2, "maxTotalPageSize": 1000}
+        codes = ["01", "1", "01", "a", "A", "1", "a"]
+        plan = prepare({"batch": cap, "operation": "DETAIL", "billCodes": codes})
+        self.assertEqual([p["offset"] for p in plan], [0, 2])
+        self.assertEqual([p["sourceIndices"] for p in plan], [[[1, 3], [2, 6]], [[4, 7], [5]]])
+        restored = [None] * len(codes)
+        for batch in plan:
+            args = batch["arguments"]
+            self.assertEqual(args.keys(), {"pageId", "operation", "filters"})
+            for index, item in enumerate(json.loads(args["filters"])["requests"], 1):
+                for pos in batch["sourceIndices"][index - 1]:
+                    restored[pos - 1] = item["filters"]["billCode"]
+        self.assertEqual(restored, codes)
+        same = prepare({"batch": cap, "operation": "DETAIL", "billCodes": ["001"] * 51})
+        self.assertEqual(len(same), 1)
+        self.assertEqual(same[0]["sourceIndices"], [list(range(1, 52))])
+        self.assertEqual(len(json.loads(same[0]["arguments"]["filters"])["requests"]), 1)
+
+    def test_batch_identity_includes_type_operation_and_full_filters(self):
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50, "maxTotalPageSize": 1000}
+        bill = {"pageId": "BILLS", "operation": "DETAIL", "filters": {"billCode": "01", "billtypeCode": "A"}}
+        query = {"pageId": "R", "operation": "QUERY", "filters": {"extra": {"k": 1, "v": [1, 2]}}}
+        distinct = [bill, {**bill, "operation": "FIND"}, {**bill, "filters": {"billCode": "01", "billtypeCode": "B"}},
+                    {**bill, "pageNo": 2}, {**bill, "pageSize": 20}, query, {**query, "pageId": "S"},
+                    {**query, "filters": {"extra": {"k": 1, "v": [2, 1]}}},
+                    {**query, "filters": {"extra": {"k": True, "v": [1, 2]}}}]
+        equivalents = [{**query, "filters": {"extra": {"v": [1, 2], "k": 1}}},
+                       {**bill, "pageNo": "1", "pageSize": 10, "filters": {"billtypeCode": "A", "billCode": "01"}}]
+        batch, = prepare({"batch": cap, "requests": distinct + equivalents})
+        self.assertEqual(json.loads(batch["arguments"]["filters"])["requests"], distinct)
+        self.assertEqual(batch["sourceIndices"][0], [1, 11])
+        self.assertEqual(batch["sourceIndices"][5], [6, 10])
+        with self.assertRaises(ValueError):
+            prepare({"batch": cap, "requests": [bill, {**bill, "pageNo": True}]})
+
+    def test_batch_scoped_trend_and_limits(self):
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50,
+               "maxTotalPageSize": 1000, "maxPageSize": 100, "maxFilterLength": 96000,
+               "warehouseCode": True, "orgCode": True, "billOperations": ["TREND", "SUM", "LIST"],
+               "grains": ["day", "week", "month"]}
+        filters = {**self.data["filters"], "warehouseCode": "01", "orgCode": "A", "grain": "week"}
+        task = {"pageId": "BILLS", "operation": "TREND", "filters": filters, "pageSize": "100"}
+        pages = [{**task, "pageNo": i} for i in range(1, 13)]
+        plan = prepare({"batch": cap, "requests": pages})
+        self.assertEqual([p["offset"] for p in plan], [0, 10])
+        self.assertEqual(json.loads(plan[1]["arguments"]["filters"])["requests"], pages[10:])
+        scoped = [task, {**task, "filters": {**filters, "warehouseCode": "1"}},
+                  {**task, "filters": {**filters, "orgCode": "B"}}]
+        batch, = prepare({"batch": cap, "requests": scoped + [task]})
+        self.assertEqual(json.loads(batch["arguments"]["filters"])["requests"], scoped)
+        self.assertEqual(batch["sourceIndices"], [[1, 4], [2], [3]])
+        for variant in ({"billOperations": ["LIST"]}, {"grains": ["month"]}, {"maxPageSize": 25},
+                        {"warehouseCode": False}, {"orgCode": False}, {"maxFilterLength": 40}):
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                prepare({"batch": {**cap, **variant}, "requests": [task]})
+        for variant in ({"owner": "Y"}, {"startDate": "2026-02-30"}, {"grain": "quarter"},
+                        {"warehouseCode": " 01"}, {"orgCode": ""}):
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                prepare({"batch": cap, "requests": [{**task, "filters": {**filters, **variant}}]})
+        with self.assertRaises(ValueError):
+            prepare({"batch": cap, "requests": [{**task, "operation": "SUM"}]})
+
+    def test_batch_legacy_and_exact_length(self):
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50, "maxTotalPageSize": 1000}
+        codes = [f"{n:04d}" for n in range(50)]
+        plan = prepare({"batch": cap, "operation": "DETAIL", "billCodes": codes})
+        self.assertEqual(len(plan), 1)
+        items = json.loads(plan[0]["arguments"]["filters"])["requests"]
+        self.assertEqual([p["filters"]["billCode"] for p in items], codes)
+        with self.assertRaises(ValueError):
+            prepare({"batch": cap, "billCodes": ["😀" * 65]})
+        for operation in ["LIST", "SUM", "TREND"]:
+            with self.assertRaises(ValueError):
+                prepare({"batch": cap, "requests": [{"pageId": "BILLS", "operation": operation,
+                         "filters": {**self.data["filters"], "warehouseCode": "01"}}]})
+        task = {"pageId": "R", "operation": "QUERY", "filters": {"NAME": "示例😀"}}
+        size = len(json.dumps({"requests": [task]}, ensure_ascii=False, separators=(",", ":")).encode("utf-16-le")) // 2
+        plan = prepare({"batch": {**cap, "maxFilterLength": size}, "requests": [task, {**task, "pageId": "S"}]})
+        self.assertEqual([p["offset"] for p in plan], [0, 1])
+
+    def test_list_requires_matching_warehouse_and_organization(self):
+        filters = {**self.data["filters"], "warehouseCode": "01", "orgCode": "A"}
+        p = page(1, ["001"], total=1)
+        p["appliedFilters"] = filters
+        p["items"][0].update({"WAREHOUSE_CODE": "01", "ORG_CODE": "A"})
+        data = {"billCodes": ["001"], "filters": filters, "pages": [p]}
+        self.assertTrue(match_list(data)["清单取齐"])
+        for k, v in (("WAREHOUSE_CODE", "1"), ("ORG_CODE", "B")):
+            bad = {**p, "items": [{**p["items"][0], k: v}]}
+            with self.assertRaises(ValueError):
+                match_list({**data, "pages": [bad]})
+        for wrong in (None, {**filters, "warehouseCode": "1"}):
+            with self.assertRaises(ValueError):
+                match_list({**data, "pages": [{**p, "appliedFilters": wrong}]})
+
+    def trend_sample(self):
+        text = (SKILLS / "wms-warehouse-stats/references/chart-input.md").read_text(encoding="utf-8")
+        return json.loads(text.split("```json\n", 1)[1].split("\n```", 1)[0])
+
+    def test_sparse_trend_chart_and_valid_empty(self):
+        from render_chart import render
+        trend = self.trend_sample()
+        self.assertEqual(aggregate(trend)[0]["series"]["入库"], [4, 0, 2])
+        self.assertIn("<td>6</td>", render(trend))
+        page = trend["trendPages"][0]["pages"][0]
+        page["items"] = []
+        page["pagination"]["totalCount"] = 0
+        self.assertEqual(aggregate(trend)[0]["series"]["入库"], [0, 0, 0])
+        for extra in ({"rows": []}, {"metric": "weight"}, {"orgCode": "B"}, {"ownerCode": "T"}):
+            with self.assertRaises(ValueError):
+                aggregate({**trend, **extra})
+
+    def test_incomplete_or_wrong_trend_is_never_zero(self):
+        trend = self.trend_sample()
+        pages = trend["trendPages"][0]["pages"]
+        first = pages[0]
+        second = {**first, "items": first["items"][1:],
+                  "pagination": {**first["pagination"], "pageNo": 2, "pageSize": 1}}
+        first["items"] = first["items"][:1]
+        first["pagination"].update({"pageSize": 1, "hasMore": True})
+        with self.assertRaises(ValueError):
+            aggregate(trend)
+        pages.append(second)
+        self.assertEqual(aggregate(trend)[0]["series"]["入库"], [4, 0, 2])
+        for variant in ({"code": "PARTIAL"}, {"dateBasis": "SYSTEM_DATE"}, {"dateField": "OTHER"},
+                        {"mode": "SUM"}, {"appliedFilters": {**first["appliedFilters"], "warehouseCode": "1"}},
+                        {"pagination": first["pagination"]}, {"items": first["items"]}, {"items": []},
+                        {"items": [{**second["items"][0], "BILL_COUNT": False}]},
+                        {"coverage": {**first["coverage"], "unavailableTypes": ["X"]}}):
+            pages[1] = {**second, **variant}
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                aggregate(trend)
 
     def test_selected_stock_shortage_and_edit(self):
         stock = {"STOCK_KEY": "K", "GOODS_SUPPLYNUM": "7", "GOODS_SUPPLYWEIGHT": "12",
@@ -110,6 +246,30 @@ class ExpertTests(unittest.TestCase):
         changed = reconcile({"lines": lines, "rows": rows})
         self.assertFalse(changed["已匹配行复算"])
         self.assertIn("1", changed["待核行"])
+
+    def test_raw_rows_check_scope_before_deduplication(self):
+        day = "2026-12-01"
+        report = {"start": day, "end": day, "grain": "day", "groups": ["入库"], "metric": "bills", "gaps": []}
+        row = {"date": day, "group": "入库", "id": "001"}
+        self.assertEqual(aggregate({**report, "rows": [row]})[0]["series"]["入库"], [1])
+        self.assertEqual(aggregate({**report, "warehouseCode": "01",
+                                    "rows": [{**row, "WAREHOUSE_CODE": "01"}]})[0]["series"]["入库"], [1])
+        scope = {"warehouseCode": "01", "orgCode": "A"}
+        ok = {**row, "WAREHOUSE_CODE": "01", "ORG_CODE": "A"}
+        self.assertEqual(aggregate({**report, **scope, "rows": [ok, {**row, **scope}]})[0]["series"]["入库"], [1])
+        for bad in (row, {**row, "WAREHOUSE_CODE": "01"}, {**row, "ORG_CODE": "A"},
+                    {**ok, "WAREHOUSE_CODE": "1"}, {**ok, "ORG_CODE": "B"},
+                    {**ok, "warehouseCode": "02"}, {**ok, "orgCode": "B"}, {**ok, "WAREHOUSE_CODE": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                aggregate({**report, **scope, "rows": [ok, bad]})
+        for invalid in ({"orgCode": "A"}, {"warehouseCode": " 01"}, {"warehouseCode": 1}, {**scope, "orgCode": ""}):
+            with self.subTest(scope=invalid), self.assertRaises(ValueError):
+                aggregate({**report, **invalid, "rows": []})
+        for metric in ("quantity", "weight"):
+            line = {**ok, "unit": "件" if metric == "quantity" else "吨", "value": 1}
+            with self.subTest(metric=metric), self.assertRaises(ValueError):
+                aggregate({**report, **scope, "metric": metric,
+                           "rows": [line, {**line, "id": "002", "WAREHOUSE_CODE": "02"}]})
 
     def test_gap_in_one_unit(self):
         day = "2026-12-01"

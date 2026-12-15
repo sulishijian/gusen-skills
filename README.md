@@ -14,11 +14,19 @@
 | 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
 | 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
 
-[WorkBuddy 谷小仓](experts/guthon-warehouse-assistant/README.md) 整包安装，内含 7 个公共 Skill 和 10 个专家专用 Skill。可以查库存、批量查单、逐行核提单、统计业务、识别原件和准备录单。仅核对时不写入。保存须另有当前单据的授权、权限和预检结果。
+[WorkBuddy 谷小仓](experts/guthon-warehouse-assistant/README.md) 整包安装，内含 7 个公共 Skill 和 11 个专家专用 Skill。可以查库存、批量查单、逐行核提单、统计业务、识别原件和准备录单。仅核对时不写入。保存须另有当前单据的授权、权限和预检结果。
 
-谷小仓 2.5.2 的[异常巡检](experts/guthon-warehouse-assistant/skills/wms-exception-inspection/SKILL.md)、[客户对账](experts/guthon-warehouse-assistant/skills/wms-reconciliation/SKILL.md)和[业务链追踪](experts/guthon-warehouse-assistant/skills/wms-business-review/references/全业务链追踪.md)按当前员工权限取证。使用 Excel 对账需 openpyxl，生成差异表另核导出权限。CSV 核对可直接返回结果。
+谷小仓 2.11.0 的[异常巡检](experts/guthon-warehouse-assistant/skills/wms-exception-inspection/SKILL.md)、[客户对账](experts/guthon-warehouse-assistant/skills/wms-reconciliation/SKILL.md)和[业务链追踪](experts/guthon-warehouse-assistant/skills/wms-business-review/references/全业务链追踪.md)按当前员工权限取证。使用 Excel 对账需 openpyxl，生成差异表另核导出权限。CSV 核对可直接返回结果。
 
 遇到“有货开不了单”时从[业务诊断](experts/guthon-warehouse-assistant/skills/wms-business-diagnosis/SKILL.md)开始。多项要求和岗位待办见[任务安排](experts/guthon-warehouse-assistant/skills/wms-work-planning/SKILL.md)。[反馈与经验复核](experts/guthon-warehouse-assistant/skills/wms-service-feedback/SKILL.md)只处理明确授权的匿名类别和计数，不自动采集或更新规则。
+
+### 在 WorkBuddy 安装或更新谷小仓
+
+复制本次发布的专家目录链接，发给 WorkBuddy 并说明“请将这个目录完整安装为我的谷小仓专家。已有同名专家时先备份并原位更新，保留项目连接和独立安装的 Skill。完成后检查专家入口和 18 个内置 Skill，不操作业务单据。”
+
+专家根目录为 [experts/guthon-warehouse-assistant](experts/guthon-warehouse-assistant/)。下载时保留隐藏的 `.codebuddy-plugin/plugin.json`、`agents/`、`avatars/` 和 `skills/`。按提交链接安装会固定版本。换版本时用新链接再更新一次。
+
+使用前选择员工所属项目的仓储连接。查数按可见范围处理。做单先读取当前表单，有专用流程时按对应规则核实，实际保存须另行确认。
 
 ### 员工换岗与交接
 

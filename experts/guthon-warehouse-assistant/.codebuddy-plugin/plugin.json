@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.5.2",
+  "version": "2.11.0",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
@@ -21,6 +21,7 @@
     "./skills/wms-warehouse-stats",
     "./skills/wms-document-ocr",
     "./skills/wms-ocr-order-entry",
+    "./skills/wms-flow-entry",
     "./skills/wms-oxr",
     "./skills/wms-somark",
     "./skills/wms-work-planning",
@@ -38,8 +39,8 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "客户催了、车到了还提不出货、交班前怕漏事，直接说情况。谷小仓会按你的权限核对记录，说明卡在哪、下一步先查什么。",
-    "en": "Check stalled pickups, account discrepancies and pending work. See what the records confirm and what to check next within your access."
+    "zh": "问库存、查单据、做统计。要开单时，按当前表单只问缺的内容，先给你核对。",
+    "en": "Check stock, look up orders and compare totals. Prepare an order using the current form and review it before saving."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
@@ -54,12 +55,12 @@
       "en": "Stock"
     },
     {
-      "zh": "单据查询",
-      "en": "Bills"
+      "zh": "智能问数",
+      "en": "Reporting"
     },
     {
-      "zh": "提单核库存",
-      "en": "Pickup reconciliation"
+      "zh": "智能做单",
+      "en": "Order entry"
     }
   ],
   "quickPrompts": [
@@ -68,12 +69,12 @@
       "en": "How much stock is left now? Give me totals by warehouse."
     },
     {
-      "zh": "快交班了，我还有什么没办完，哪些快到期了？",
-      "en": "My shift is ending. What is still pending and what is due soon?"
+      "zh": "这个库上个月每天开了几张入库单？画个折线图",
+      "en": "Plot daily inbound order counts for this warehouse last month."
     },
     {
-      "zh": "车已经到了，货还提不出来，帮我看看卡在哪了",
-      "en": "The truck is here but cannot pick up the goods. What is blocking it?"
+      "zh": "照这张单帮我填一张新的，缺什么问我，先别存",
+      "en": "Draft a new order based on this one. Ask for missing details and leave it unsaved."
     }
   ]
 }
