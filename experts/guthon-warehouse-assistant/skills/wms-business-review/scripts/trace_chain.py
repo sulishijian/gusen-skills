@@ -18,6 +18,26 @@ PRIVATE = PRIVATE_KEYS | {"金额", "经办人", "原货主", "新货主"}
 BLOCKED = {"denied": "无权", "summary": "仅汇总", "unavailable": "未接入", "failed": "查询失败"}
 
 
+def unique(pairs):
+    item = dict(pairs)
+    if len(item) != len(pairs):
+        raise ValueError("输入存在重复字段")
+    return item
+
+
+def read_evidence(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+
+
+def restrictions(item):
+    for field in ("permissions", "coverage", "pagination"):
+        if field in item:
+            meta = item[field]
+            if not isinstance(meta, dict) or meta.keys() & {"permissions", "coverage", "pagination"}:
+                raise ValueError("权限或分页信息无法核实")
+            yield meta
+
+
 def label(value):
     if not isinstance(value, str) or not value or value.strip() != value:
         raise ValueError("标识和字段须为非空原文，保留前导零")
@@ -43,7 +63,10 @@ def clock(value):
 
 
 def check_scope(item, scope):
+    for meta in restrictions(item):
+        check_scope(meta, scope)
     if (item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items())
+            or any(k in item and k not in scope for k in ("role", "member", "department", "connection", "epoch"))
             or "tool" in item and not re.fullmatch(r"wms\.[A-Za-z][A-Za-z0-9_]*", label(item["tool"]))):
         raise ValueError("范围或工具不符，须按当前身份重新核实")
 
@@ -53,24 +76,28 @@ def rights(item, default_access=None, *, row=False):
     status, code = (str(item.get(k, "OK")).strip().upper() for k in ("status", "code"))
     denied = {"E_PERMISSION_DENIED", "PERMISSION_DENIED", "FORBIDDEN", "DENIED", "403", "401", "无权", "无权限", "权限不足"}
     access = item.get("access", default_access)
-    if ({status, code} & denied or item.get("denied")
+    if ({status, code} & denied or item.get("denied") or item.get("summaryOnly")
             or any(item.get(k, True) is not True for k in ("authorized", "allowed", "canView", "permitted"))
             or access == "detail" and any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))):
         return "denied", False
     if (item.get("error") or code not in ("OK", "SUCCESS", "PARTIAL")
             or (not row and status not in ("OK", "SUCCESS", "PARTIAL"))
             or status in ("ERROR", "FAILED", "FAIL", "UNAUTHORIZED", "查询失败", "仅汇总", "SUMMARY")
-            or item.get("success", True) is not True or item.get("queryable", True) is not True):
+            or any(item.get(k, True) is not True for k in ("success", "queryable", "verified"))):
         return "failed", False
-    coverage = item.get("coverage") or {}
     complete = (item.get("complete", default_access is not None) is True and "PARTIAL" not in (status, code)
-                and not any(item.get(k) for k in ("partial", "truncated", "hasMore", "unavailableTypes"))
-                and not (item.get("pagination") or {}).get("hasMore") and coverage.get("complete", True) is True
-                and not coverage.get("partial") and not coverage.get("unavailableTypes"))
+                and not any(item.get(k) for k in ("partial", "truncated", "hasMore", "unavailableTypes")))
+    for meta in restrictions(item):
+        nested, covered = rights(meta, access)
+        if nested != access:
+            return (nested if nested in BLOCKED else "denied"), False
+        complete = complete and covered
     return access, complete
 
 
 def grants(item, limit, *, source=False):
+    for meta in restrictions(item):
+        limit = grants(meta, limit)
     if "permittedFacts" not in item:
         return set() if source else limit
     requested = item["permittedFacts"]
@@ -79,9 +106,27 @@ def grants(item, limit, *, source=False):
     return limit.intersection(requested)
 
 
-def source_ids(warehouse, source):
-    # A stale copy can have either the old page title or no page ID.
-    return {(warehouse, key, label(source[key])) for key in ("pageId", "name") if key in source}
+def source_groups(sources):
+    # A renamed page can bridge a title-only cache to a newer, restricted page ID.
+    aliases = {}
+
+    def root(key):
+        while key in aliases:
+            if aliases[key] in aliases:
+                aliases[key] = aliases[aliases[key]]
+            key = aliases[key]
+        return key
+
+    refs = []
+    for source in sources:
+        warehouse = label(source["scope"]["warehouse"])
+        ids = [(warehouse, key, label(source[key])) for key in ("pageId", "name") if key in source]
+        if len(ids) == 2:
+            a, b = map(root, ids)
+            if a != b:
+                aliases[b] = a
+        refs.append(ids)
+    return [{root(k) for k in ids} for ids in refs]
 
 
 def auto_links(events, pending, incomplete, refs, gaps):
@@ -104,7 +149,12 @@ def auto_links(events, pending, incomplete, refs, gaps):
         if len(found) != 1 or uid in found or uid in incomplete or incomplete & found:
             gaps.add("上游行缺失、重号或覆盖不全，关联待核")
             continue
-        refs.add((next(iter(found)), uid, link["by"] + "按类型、单号及" + "、".join(fields)))
+        upstream = next(iter(found))
+        owner = events[upstream][0].get("货主")
+        if owner and keys.get("货主") and keys["货主"] != owner:
+            gaps.add("货主不同，请核对过户或来源行")
+            continue
+        refs.add((upstream, uid, link["by"] + "按类型、单号及" + "、".join(fields)))
 
 
 def read_sources(data):
@@ -128,14 +178,14 @@ def read_sources(data):
     masks = {}
     if not isinstance(data["sources"], list) or not data["sources"]:
         raise ValueError("缺少已核实的取数范围")
-    for source in data["sources"]:
+    groups = source_groups(data["sources"])
+    for source, ids in zip(data["sources"], groups):
         current = source["scope"]
         warehouse = current["warehouse"]
         if warehouse not in allowed or current != dict(scope, warehouse=warehouse):
             raise ValueError("范围变化，须按当前身份重新核实")
         check_scope(source, current)
         access, complete = rights(source)
-        ids = source_ids(warehouse, source)
         if access in BLOCKED:
             gaps.add(BLOCKED[access])
             skipped.update(ids or {(warehouse, None)})
@@ -154,9 +204,8 @@ def read_sources(data):
             incomplete.update(ids)
 
     partial_rows = set()
-    for source in data["sources"]:
+    for source, ids in zip(data["sources"], groups):
         warehouse = source["scope"]["warehouse"]
-        ids = source_ids(warehouse, source)
         if skipped & ids or (warehouse, None) in skipped:
             continue
         header = source["access"] == "header"
@@ -184,6 +233,8 @@ def read_sources(data):
                 gaps.add("起点字段权限未核实")
             keys = {} if header else {k: label(v) for k, v in row.get("keys", {}).items() if k in FIELDS - hidden}
             facts = {} if header else {k: label(v) for k, v in row.get("facts", {}).items() if k in DISPLAY - hidden}
+            if "货主" in facts and keys.setdefault("货主", facts["货主"]) != facts["货主"]:
+                raise ValueError("同一行的货主信息不一致，请重新核实")
             event = {"标识": list(uid), "来源": name, "时间": clock(row.get("at")),
                      "口径": label(source["basis"]), "状态": label(row.get("status", "待核")), **facts}
             if uid in events and events[uid] != (keys, event):
@@ -228,6 +279,11 @@ def trace(data):
     anchors = sorted(uid for uid, (keys, _) in events.items()
                      if uid[0] == data["scope"]["warehouse"]
                      and (uid[2] if field == "单号" else keys.get(field)) == value)
+    if "owner" in data["start"]:
+        owner = label(data["start"]["owner"])
+        if any("货主" not in events[i][0] for i in anchors):
+            gaps.add("部分起点货主未核实")
+        anchors = [i for i in anchors if events[i][0].get("货主") == owner]
     result = {"时间线": [], "关联": [], "覆盖提示": sorted(gaps)}
     if "select" in data["start"]:
         selected = data["start"]["select"]
@@ -271,7 +327,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     try:
-        answer = trace(json.loads(parser.parse_args().input.read_text(encoding="utf-8-sig")))
+        answer = trace(read_evidence(parser.parse_args().input))
     except (KeyError, TypeError, AttributeError, ValueError, OSError):
         parser.error("请检查当前权限、仓库范围、行标识、时间格式及重复证据")
     print(json.dumps(answer, ensure_ascii=False))

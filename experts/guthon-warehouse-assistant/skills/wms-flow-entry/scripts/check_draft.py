@@ -22,6 +22,8 @@ INBOUND = {"FORECAST", "RECEIVING", "ENTER"}
 ENTRY_TYPES = {"RECEIVING": "预报入库", "ENTER": "收货入库"}
 EVIDENCE = {"过磅单", "签收单", "实提凭据", "员工确认实绩"}
 APPLIED = ("sourceQuantity", "sourceWeight")
+MEASURE_UNIT = dict(quantity="quantityUnit", weight="weightUnit",
+                    sourceQuantity="quantityUnit", sourceWeight="weightUnit")
 HEAD = ("paperNo", "billDate", "company", "warehouse", "companyCode", "warehouseCode")
 LINE = ("rowId", "quantity", "weight", "quantityUnit", "weightUnit", "product",
         "material", "spec", "origin", "metering")
@@ -58,7 +60,7 @@ def question_for(issues, stage, lines):
     numbers = []
     for line in lines if len(lines) <= MAX_LINES else ():
         raw = line.get("rowId", "")
-        numbers.append(int(raw) if re.fullmatch(r"[0-9]{1,40}", raw) else None)
+        numbers.append(int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else None)
 
     def label(position):
         number = numbers[position - 1]
@@ -92,6 +94,19 @@ def question_for(issues, stage, lines):
         if reason == "整单单位不一致":
             return f"{prefix}{LABELS[key]}与前面不同，整单按什么单位核对？"
         if key in LABELS:
+            if row and reason in ("缺失或待核", "请提供本次核销的正数"):
+                blank = [x["row"] for x in issues if x["row"] and x["field"] == key
+                         and x["reason"] == reason and not lines[x["row"] - 1].get(key, "").strip()]
+                if row in blank and len(blank) > 1:
+                    if key in MEASURE_UNIT:
+                        unit = MEASURE_UNIT[key]
+                        values = {lines[i - 1].get(unit) for i in blank}
+                        if len(values) != 1 or any(missing(v) for v in values):
+                            return f"这几行的{LABELS[unit]}怎么核对？"
+                    ids = [numbers[i - 1] for i in blank]
+                    original = all(n and numbers.count(n) == 1 for n in ids)
+                    return shared["blank_question"](ids if original else blank, LABELS[key],
+                                                    "" if original else "本次列表")
             return f"{prefix}{LABELS[key]}填什么？"
     return ""
 
@@ -166,11 +181,12 @@ class Draft:
     def add_measure(self, i, row, key):
         unit_key = key + "Unit"
         value, unit = row.get(key, ""), row.get(unit_key, "")
-        if missing(value) or missing(unit) or not self.check_number(i, key, value):
-            return
-        if (not re.fullmatch(r"[A-Za-z一-鿿]{1,16}", unit)
-                or unit.lower() in (MASS if key == "quantity" else COUNT)):
+        valid = not missing(value) and self.check_number(i, key, value)
+        if not missing(unit) and (not re.fullmatch(r"[A-Za-z一-鿿]{1,16}", unit)
+                                  or unit.lower() in (MASS if key == "quantity" else COUNT)):
             self.flag(i, unit_key, "请分别核对数量单位与重量单位")
+            return
+        if not valid or missing(unit):
             return
         if key == "quantity" and unit == "卷" and self.stage not in INBOUND and Decimal(value) % 1:
             self.flag(i, key, "按卷计数不能有小数")
@@ -206,30 +222,56 @@ class Draft:
                     message="仅作本地草稿核对，未核实档案、来源余量、权限或系统预检，未保存。")
 
 
-def revise(job):
-    """A scoped correction to an existing FLOW1 line, never a change of source or identity."""
-    if set(job) != {"scope", "schemaScope", "schema", "draft", "edit"} or not shared["same_scope"](job):
+def checked_edit(job):
+    """Correct one column of existing FLOW1 lines, never a source or row identity."""
+    base, edits = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
+    if set(base) != {"scope", "schemaScope", "schema", "draft"} or not shared["same_scope"](base):
         raise ValueError("请重新核对本次草稿范围")
-    schema, data, edit = job["schema"], job["draft"], job["edit"]
+    schema, data = base["schema"], base["draft"]
     if not (isinstance(schema, dict) and schema.get("protocol") == "FLOW1"
             and schema.get("status") == "schema_ready" and schema.get("billType")
             and isinstance(data, dict) and set(data) == {"stage", "header", "lines"}
             and isinstance(data["stage"], str) and data["stage"] in SOURCE and data["stage"] == schema.get("stage")
-            and isinstance(data["lines"], list) and len(data["lines"]) <= MAX_LINES
-            and isinstance(edit, dict) and set(edit) == {"rowId", "field", "before", "value"}):
+            and isinstance(data["lines"], list) and len(data["lines"]) <= MAX_LINES):
         raise ValueError("请先核对当前环节、明细和原始凭据")
-    target = edit["rowId"]
-    positions = [i for i, row in enumerate(data["lines"]) if isinstance(row, dict) and row.get("rowId") == target]
-    if not isinstance(target, str) or missing(target) or len(positions) != 1:
+    by_id = {}
+    for i, row in enumerate(data["lines"]):
+        target = row.get("rowId") if isinstance(row, dict) else None
+        if (not isinstance(target, str) or missing(target) or target != target.strip()
+                or len(target.encode("utf-16-le")) > 2 * LIMITS["rowId"] or target in by_id):
+            raise shared["Clarify"]("要改原单第几页的哪一行？")
+        by_id[target] = i
+    if any(not isinstance(e["rowId"], str) or e["rowId"] not in by_id for e in edits):
         raise shared["Clarify"]("要改原单第几页的哪一行？")
+    positions = [by_id[e["rowId"]] for e in edits]
     allowed = contract(data["stage"])[1][1] - {"rowId", "sourceBatch"}
-    lines = shared["replace_cell"](data["lines"], positions[0], edit, allowed)
-    return dict(data, lines=lines)
+    lines = shared["replace_cells"](data["lines"], positions, edits, allowed)
+    candidate = dict(data, lines=lines)
+    key = edits[0]["field"]
+    touched = {i + 1 for i in positions}
+    result = check(candidate)
+    unit = MEASURE_UNIT.get(key)
+    if unit and len(edits) > 1:
+        values = {lines[i].get(unit) for i in positions}
+        if len(values) != 1 or any(missing(v) for v in values):
+            raise shared["Clarify"](f"这几行的{LABELS[unit]}怎么核对？")
+    for issue in result["issues"]:
+        # Changing the first unit or coil may produce a conflict on a later, untouched line.
+        if ((issue["field"] == key and (issue["row"] in touched or issue.get("otherRow") in touched))
+                or (issue["field"] == unit and issue["row"] in touched and len(edits) > 1)
+                or (issue["reason"] == "整单单位不一致" and issue["field"] in (key, unit))
+                or (key == "quantityUnit" and issue["row"] in touched and issue["reason"] == "按卷计数不能有小数")):
+            raise shared["Clarify"](question_for([issue], data["stage"], lines) or "这项的正确值是什么？")
+    return candidate, result
+
+
+def revise(job):
+    return checked_edit(job)[0]
 
 
 def check(data):
-    if isinstance(data, dict) and "edit" in data:
-        return shared["review_edit"](data, revise, check)
+    if isinstance(data, dict) and ("edit" in data or "edits" in data):
+        return shared["review_edit"](data, lambda job: checked_edit(job)[1])
     if not isinstance(data, dict) or set(data) != {"stage", "header", "lines"}:
         raise ValueError("只接收一份含环节、单头和明细的草稿")
     stage, lines = data["stage"], data["lines"]

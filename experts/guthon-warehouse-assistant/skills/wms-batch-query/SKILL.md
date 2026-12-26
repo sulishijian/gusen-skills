@@ -28,6 +28,8 @@ description: 同一仓储项目批量查多个完整单号、一次取同一报�
 
 ## 核对与继续
 
+多单号同一条件查明细时，用 [resume_details.py](scripts/resume_details.py) [核对回包并只补缺页](references/list-check.md)。可见单头未必可见明细。仅单头、拒绝或身份变化时停止该范围，禁止重查已完成项。
+
 脚本按首次出现顺序合并页面、操作、完整筛选、有效页码和页大小都相同的请求。保留大小写、前导零和数组顺序。先核对批内 `items[].index`（从 1 开始）、类型、单号和页码，缺项、重复索引、越界或错单留待核。
 
 1. 有重复时，每批的 `sourceIndices[index - 1]` 列出该项在整份输入中的所有原行号（从 1 开始），成功或缺口均逐行回填，不再加 `offset`。无重复时仍按 `offset + index` 回填。只按唯一请求续查。逐项读 `result`，整批 PARTIAL 保留成功项，子项 PARTIAL 核对 coverage。FIND 多条或 DETAIL 返回 E_BILL_NOT_UNIQUE 时用 FIND 按候选页大小续查，选定后取明细。

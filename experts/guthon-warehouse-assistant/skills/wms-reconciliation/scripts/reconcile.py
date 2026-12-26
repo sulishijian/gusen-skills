@@ -7,10 +7,14 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 SCOPE = {"project", "org", "account", "owner", "warehouse", "asOf", "basis"}
+CONTEXT = {"connection", "department", "member", "role", "epoch"}
+DETAIL_FLAGS = {"allowed", "authorized", "canView", "canViewDetail", "detailAllowed", "permitted", "verified"}
+EXPORT_FLAGS = {"exportAllowed", "canExport"}
+BLOCKERS = {"denied", "partial", "truncated", "summaryOnly", "restricted"}
 IDS = {"钢卷号", "码单号", "批号", "单号", "行号", "库位", "合同号", "箱号", "费用项目"}
 METRICS = {"数量": "数量单位", "重量": "重量单位", "金额": "币种"}
 ATTRS = {"品名", "材质", "产地", "规格", "库位"}
@@ -23,10 +27,24 @@ TON = {"吨", "t", "T"}
 TOOL = "wms.queryReportByPage"
 PRIVATE_COLUMN = re.compile(
     r"电话|手机|联系|证件|身份证|护照|驾驶证|车牌|住址|地址|电邮|邮箱|姓名|账号|密码|令牌|银行卡|收款账户|"
-    r"经办人|司机|收货人|提货人|操作员|业务员|制单人|审核人|备注|"
+    r"经办人|司机|收货人|提货人|操作员|业务员|制单人|审核人|签收人|车号|备注|"
     r"phone|mobile|contact|email|mailbox|address|identity|idcard|idnumber|passport|licenseplate|"
     r"account|password|secret|token|bankcard|driver|operator|employee|person|username|remark|"
-    r"^tel$|^telno$|^telnumber$|^name$|cartel$|custtel$|carnum")
+    r"tel(?:no|number|num)?$|plateno|platenum|^name$|carnum|signer|receiver")
+RESERVED = SCOPE | CONTEXT | DETAIL_FLAGS | EXPORT_FLAGS | BLOCKERS | {
+    "access", "scope", "pageId", "tool", "status", "code", "coverage", "permissions", "complete",
+    "success", "queryable", "hasMore", "error", "omittedColumns", "totalCount", "pageSize", "pageNo"}
+
+
+def canonical(raw):
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", raw).casefold())
+
+
+RESERVED_NAMES = {canonical(k) for k in RESERVED}
+SCOPE_NAMES = {canonical(k): k for k in SCOPE | CONTEXT}
+SCOPE_NAMES.update({"货主": "owner", "仓库": "warehouse"})
+SCOPE_NAMES.update({canonical(k): {"货主": "owner", "仓库": "warehouse"}[v]
+                    for k, v in ALIASES.items() if v in ("货主", "仓库")})
 
 
 class ReconciliationError(ValueError):
@@ -43,7 +61,8 @@ PAGE_ERROR = "页码、总数或本页条数不一致，请按同一条件补齐
 
 
 def check_scope(data, scope):
-    require(data.get("scope", scope) == scope and all(data.get(k, v) == v for k, v in scope.items()),
+    require(data.get("scope", scope) == scope and not (data.keys() & (CONTEXT - scope.keys()))
+            and all(data.get(k, v) == v for k, v in scope.items()),
             RANGE_ERROR)
 
 
@@ -53,14 +72,22 @@ def check_access(data, scope, page_id, export, needed):
             "工具或报表来源不一致，暂停对账")
     access = data.get("access", "DETAIL")
     require(access != "SUMMARY", "仅获汇总权限，不能逐行对账")
-    require(access == "DETAIL" and data.get("code") != "E_PERMISSION_DENIED",
+    require(access == "DETAIL" and data.get("code") != "E_PERMISSION_DENIED"
+            and all(data.get(k, True) is True for k in DETAIL_FLAGS),
             "没有当前范围的明细权限，暂停对账")
-    require(not export or data.get("exportAllowed", True) is True, "当前范围不允许导出，未生成文件")
+    require(not export or all(data.get(k, True) is True for k in EXPORT_FLAGS),
+            "当前范围不允许导出，未生成文件")
     require(data.get("success", True) is True and data.get("queryable", True) is True and
             not data.get("error"), "来源不可查询或读取失败，暂停对账")
-    require(data.get("complete", True) is True and not data.get("partial")
-            and not (data.get("coverage") or {}).get("unavailableTypes"),
+    require(data.get("complete", True) is True and all(data.get(k, False) is False for k in BLOCKERS)
+            and not data.get("unavailableTypes"),
             "系统明细覆盖不完整，暂停对账")
+    for key in ("coverage", "permissions"):
+        if key in data:
+            sub = data[key]
+            require(isinstance(sub, dict) and not (sub.keys() & {"coverage", "permissions"})
+                    and sub.get("hasMore", False) is False)
+            check_access(sub, scope, page_id, export, needed)
     check_scope(data, scope)
     require(data.get("code", "OK") == "OK" and data.get("status", "OK") in ("ok", "OK"),
             "明细未完整返回，暂停对账")
@@ -77,18 +104,18 @@ def safe_mapping(mapping):
     require(isinstance(mapping, dict) and mapping.keys() <= FIELDS, "请核对字段映射")
     for target, raw in mapping.items():
         require(isinstance(raw, str) and raw.strip(), "请核对字段映射")
-        plain = unicodedata.normalize("NFKC", raw).casefold()
-        compact = re.sub(r"[\W_]+", "", plain)
+        compact = canonical(raw)
         known = ALIASES.get(raw, raw)
         require(compact and not PRIVATE_COLUMN.search(compact)
                 and (known not in FIELDS or known == target)
-                and raw not in SCOPE | {"access", "scope", "pageId", "tool", "status", "code", "exportAllowed"},
+                and compact not in RESERVED_NAMES,
                 "敏感列、权限字段或其他业务字段不能改名用于对账")
 
 
 def eligible_rows(job, export=False):
     scope, source = job["scope"], job["system"]
-    require(scope.keys() == SCOPE and all(isinstance(x, str) and x.strip() for x in scope.values()))
+    require(isinstance(scope, dict) and SCOPE <= scope.keys() <= SCOPE | CONTEXT
+            and all(isinstance(x, str) and x and x.strip() == x for x in scope.values()))
     require(job.get("customerComplete", True) is True, "客户表未确认完整，暂停对账")
     require(scope == job["customerScope"] == source["scope"], RANGE_ERROR)
     require(source.get("tool") == TOOL and "access" in source and "complete" in source)
@@ -100,6 +127,7 @@ def eligible_rows(job, export=False):
     needed.update(METRICS[k] for k in job["compare"] if k in METRICS)
     for layer in (job, source):
         check_access(layer, scope, page_id, export, needed)
+        require(layer.get("hasMore", False) is False, PAGE_ERROR)
     require(source.get("status") == "OK", "系统明细查询未成功，暂停对账")
     require(not export or source.get("exportAllowed") is True, "未核实本次导出权限，不生成文件")
     pages = source["pages"]
@@ -121,12 +149,17 @@ def eligible_rows(job, export=False):
                 and len(page["rows"]) == min(size, total - len(rows)), PAGE_ERROR)
         for row in page["rows"]:
             check_access(row, scope, page_id, export, needed)
+            require(row.get("hasMore", False) is False, PAGE_ERROR)
         if len(pages) > 1:
             token = hashlib.sha256(json.dumps(page["rows"], sort_keys=True, default=str).encode()).digest()
             require(token not in seen, "分页内容重复，暂停对账")
             seen.add(token)
         rows.extend(page["rows"])
     require(len(rows) == total, PAGE_ERROR)
+    for layer in (job, source, *pages):
+        for obj in (layer, layer.get("coverage", {})):
+            count = obj.get("totalCount", total)
+            require(type(count) is int and count == total, PAGE_ERROR)
     return rows
 
 
@@ -148,16 +181,20 @@ def field_map(headers, mapping):
 def prepare(records, mapping, keys, scope):
     if not records:
         return []
-    fields = field_map(set().union(*(r.keys() for r in records)), mapping)
+    headers = set().union(*(r.keys() for r in records))
+    fields = field_map(headers, mapping)
+    bound = {key: SCOPE_NAMES.get(canonical(key)) for key in headers}
     result = []
     for n, record in enumerate(records, 1):
+        check_scope(record, scope)
+        for column, value in record.items():
+            key = bound[column]
+            if key:
+                require(key in scope and value == scope[key], RANGE_ERROR)
         row = {k: record.get(c) for k, c in fields.items()}
         for k, v in [("货主", "owner"), ("仓库", "warehouse")]:
             if k in row:
                 require(row[k] == scope[v], RANGE_ERROR)
-            for col, value in record.items():
-                if ALIASES.get(col, col) == k:
-                    require(value == scope[v], RANGE_ERROR)
         identity = tuple(row.get(k) for k in keys)
         require(all(isinstance(x, str) and x and x == x.strip() and len(x) <= 128
                     and x not in ("总计", "小计", "合计") for x in identity),
@@ -178,6 +215,13 @@ def measure(row, field):
         if unit in TON:
             return value, "吨"
         return None
+    if (unit != unit.strip() or len(unit) > 16 or unit.isnumeric() or
+            unit.casefold() in {"未知", "不明", "不清楚", "无", "未填", "待核", "待定", "未确认",
+                                "未指定", "其他", "na", "nan", "none", "null", "unknown", "undefined"} or
+            not (unit.isalnum() or unit in ("¥", "￥", "$", "€"))):
+        return None
+    if field == "数量" and unit == "卷" and value != value.to_integral_value():
+        return None
     return value, unit
 
 
@@ -188,10 +232,43 @@ def totals(rows, fields):
             if k in METRICS:
                 item = measure(row, k)
                 if item is None:
-                    return "有缺值或单位待核，暂不合计"
+                    return None
                 value, unit = item
                 amounts[k, unit] += value
-    return "，".join(f"{k} {v:f} {u}" for (k, u), v in sorted(amounts.items())) or "—"
+    return dict(amounts)
+
+
+def summarize(summary, left, right, fields, repeated):
+    if repeated:
+        summary["客户合计"] = summary["系统合计"] = "重复标识待核，暂不合计"
+        summary["核对结论"] = "有重复标识，先核对原行，暂不报总差额。"
+        return
+    # Keep opposite line differences visible even when their net sum is zero.
+    with localcontext() as ctx:
+        ctx.prec = 50
+        a, b = totals(left, fields), totals(right, fields)
+        if a is None or b is None or (b and a.keys() != b.keys()) or summary.get("差异中另有待核"):
+            summary["客户合计"] = summary["系统合计"] = "有缺值或单位待核，暂不合计"
+            diff = summary.get("有差异", 0)
+            prefix = f"有差异 {diff} 行，" if diff else ""
+            summary["核对结论"] = prefix + "存在缺值或单位待核，暂不报总差额。"
+            return
+        for label, amounts in (("客户", a), ("系统", b)):
+            summary[label + "合计"] = "，".join(
+                f"{k} {v:f} {u}" for (k, u), v in sorted(amounts.items())) or "—"
+        clauses = [f"{k} {summary[k]} 行" for k in ("有差异", "待核", "仅客户表", "仅系统") if summary.get(k)]
+        if not clauses:
+            summary["核对结论"] = f"{len(left)} 行在本次核对字段上一致。"
+            return
+        if b and not any(k in summary for k in ("仅客户表", "仅系统", "待核")):
+            for k, u in sorted(a):
+                delta = b[k, u] - a[k, u]
+                if delta:
+                    word = "多" if delta > 0 else "少"
+                    clauses.append(f"{k}系统比客户表{word} {abs(delta).normalize():f} {u}")
+                else:
+                    clauses.append(f"{k}合计相同（{u}）")
+        summary["核对结论"] = "，".join(clauses) + "。"
 
 
 def compare(a, b, fields):
@@ -210,7 +287,7 @@ def compare(a, b, fields):
     status = "有差异" if changes else "待核" if unknown else "一致"
     if unknown:
         changes.append("缺值或单位待核 " + "、".join(unknown))
-    return status, "；".join(changes)
+    return status, "；".join(changes), bool(unknown)
 
 
 def reconcile(job, records, *, output=None):
@@ -227,8 +304,10 @@ def reconcile(job, records, *, output=None):
     index = {key: (n, row) for key, n, row in right if b[key] == 1}
     stats, details = Counter(), []
 
-    def emit(key, customer, system, status, note=""):
+    def emit(key, customer, system, status, note="", unknown=False):
         stats[status] += 1
+        if status == "有差异" and unknown:
+            stats["差异中另有待核"] += 1
         if status != "一致":
             details.append({"结论": status, "客户序号": customer, "系统序号": system,
                             **dict(zip(keys, key)), "差异或待核原因": note})
@@ -250,8 +329,7 @@ def reconcile(job, records, *, output=None):
                "口径": scope["basis"], "覆盖": "本次已核范围，系统明细已取齐，客户侧按本次提供的明细",
                "客户行数": len(left), "系统行数": len(right), "核对字段": "、".join(fields),
                **stats, "差额方向": "系统减客户，明细按客户值 → 系统值展示"}
-    for label, rows in (("客户", left), ("系统", right)):
-        summary[label + "合计"] = "重复标识待核，暂不合计" if repeated else totals(rows, fields)
+    summarize(summary, left, right, fields, repeated)
     result = {"汇总": summary, "差异": details}
     if output is not None:
         _write_excel(result, output)
@@ -267,9 +345,15 @@ def excel():
 
 
 def load_customer(path, job):
+    start, stop = job.get("headerRow", 1), job.get("lastRow")
+    require(type(start) is int and start >= 1 and (stop is None or type(stop) is int and stop > start),
+            "请核对表头及末行行号")
+    if start != 1 or stop is not None:
+        require(job.get("customerComplete") is True, "请先核实客户表明细区完整")
     if path.suffix.lower() == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.reader(stream, strict=True))
+            rows = [row for i, row in enumerate(csv.reader(stream, strict=True), 1)
+                    if i >= start and (stop is None or i <= stop)]
     else:
         require(path.suffix.lower() == ".xlsx", "仅支持 UTF-8 CSV 或 xlsx")
         book = excel().load_workbook(path, read_only=True, keep_links=False, data_only=False)
@@ -278,11 +362,12 @@ def load_customer(path, job):
             sheet = book[job["sheet"]] if "sheet" in job else book.worksheets[0]
             rows = []
             sheet.reset_dimensions()
-            for cells in sheet.iter_rows():
+            for cells in sheet.iter_rows(min_row=start, max_row=stop):
                 require(not any(c.data_type in ("f", "e") for c in cells), "存在公式或错误单元格，须先核对静态值")
                 values = [c.value for c in cells]
                 if not rows:
                     mapping = field_map(values, job.get("customerColumns", {}))
+                    require(all(k in mapping for k in job["keys"]), "请核对表头和匹配键")
                     id_cols = {values.index(mapping[k]) for k in job["keys"]}
                 else:
                     # Excel omits empty trailing cells. Keep their positions as missing values.
@@ -296,7 +381,8 @@ def load_customer(path, job):
                 rows.append(values)
         finally:
             book.close()
-    require(rows and all(isinstance(k, str) and k.strip() for k in rows[0])
+    require(stop is None or len(rows) == stop - start + 1, "客户表末行不完整")
+    require(rows and rows[0] and all(isinstance(k, str) and k.strip() for k in rows[0])
             and len(set(rows[0])) == len(rows[0]), "请核对表头，不能有空列名或重复列名")
     require(all(len(row) == len(rows[0]) for row in rows[1:]), "客户表列数不一致")
     return [dict(zip(rows[0], row)) for row in rows[1:]]

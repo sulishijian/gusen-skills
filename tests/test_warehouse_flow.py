@@ -30,6 +30,69 @@ def draft(stage="FORECAST"):
 
 
 class FlowTests(unittest.TestCase):
+    def test_grouped_source_weight_is_separate_from_actual_weight_and_uses_original_row_ids(self):
+        data = draft("ENTER")
+        data["lines"] = [dict(data["lines"][0], rowId=i, coil="C" + i, sourceBatch="B" + i)
+                         for i in ("06", "03", "09", "02")]
+        for i in (0, 1, 3):
+            data["lines"][i].pop("sourceWeight")
+        self.assertEqual(check(data)["question"], "第2至3、6行的核销重量填什么？")
+        scope = dict(project="P", account="A", org="O", epoch="E")
+        edits = [dict(rowId=i, field="sourceWeight", before=None, value="0.125") for i in ("02", "03", "06")]
+        job = dict(scope=scope, schemaScope=dict(scope), draft=data,
+                   schema=dict(status="schema_ready", protocol="FLOW1", stage="ENTER", billType="X"), edits=edits)
+        changed = revise(job)
+        self.assertEqual([r["sourceWeight"] for r in changed["lines"]], ["0.125", "0.125", "0.21", "0.125"])
+        self.assertFalse(any("sourceWeight" in data["lines"][i] for i in (0, 1, 3)))
+        out = check(job)
+        self.assertTrue(out["editAccepted"] and out["requiresPreview"])
+        self.assertFalse(out["confirmationValid"])
+        self.assertEqual(out["totals"]["weight"], {"吨": "0.4"})
+        self.assertNotIn("0.125", str(out))
+        for patch in [dict(rowId="6"), dict(rowId="02"), dict(value="0"), dict(value="0.1234567"),
+                      dict(rowId="09"), dict(field="weight")]:
+            attempted = dict(job, edits=edits[:2] + [dict(edits[2], **patch)])
+            self.assertFalse(check(attempted)["editAccepted"])
+            with self.assertRaises(ValueError):
+                revise(attempted)
+        for changed_schema in (dict(allowed=False), dict(denied=True), dict(canDraft=False)):
+            with self.assertRaises(ValueError):
+                check(dict(job, schema=dict(job["schema"], **changed_schema)))
+        for unit in ("千克", ""):
+            data["lines"][0]["weightUnit"] = unit
+            self.assertIn("重量单位", check(data)["question"])
+            self.assertFalse(check(job)["editAccepted"])
+
+    def test_rejects_conflicts_reported_on_unedited_rows_and_invalid_values_before_units_are_known(self):
+        data = draft("OWNEROUT")
+        data["lines"] = [dict(data["lines"][0], rowId=i, coil="C" + i, sourceBatch="B" + i)
+                         for i in ("1", "2", "3")]
+        context = dict(project="P", account="A", org="O", epoch="E")
+        base = dict(scope=context, schemaScope=dict(context), draft=data,
+                    schema=dict(status="schema_ready", protocol="FLOW1", stage="OWNEROUT", billType="X"))
+        for field, value in [("coil", "c3"), ("weightUnit", "千克"), ("sourceBatch", "B8")]:
+            edit = dict(rowId="1", field=field, value=value, before=data["lines"][0][field])
+            result = check(dict(base, edit=edit))
+            self.assertFalse(result["editAccepted"] or result["confirmationValid"])
+            self.assertTrue(result["requiresPreview"])
+            self.assertNotIn("totals", result)
+        data["lines"][0].pop("weightUnit")
+        data["lines"][0].pop("weight")
+        for field, value in [("weight", "-12"), ("weightUnit", "卷")]:
+            edit = dict(rowId="1", field=field, before=None, value=value)
+            self.assertFalse(check(dict(base, edit=edit))["editAccepted"])
+        data["lines"][0].update(quantity="0.5", quantityUnit="米")
+        edit = dict(rowId="1", field="quantityUnit", before="米", value="卷")
+        self.assertFalse(check(dict(base, edit=edit))["editAccepted"])
+
+    def test_ambiguous_line_numbers_stay_in_list_coordinates_and_do_not_disclose_raw_ids(self):
+        data = draft()
+        data["lines"] = [dict(data["lines"][0], rowId=i, coil="C" + i, spec="")
+                         for i in ("0001", "1", "09312345876")]
+        question = check(data)["question"]
+        self.assertEqual(question, "本次列表第1至3行的规格填什么？")
+        self.assertNotIn("09312345876", question)
+
     def test_fractional_coils_are_not_rounded_or_counted_as_whole_outbound_units(self):
         for stage in ("OCONSIGN", "OWNEROUT"):
             data = draft(stage)

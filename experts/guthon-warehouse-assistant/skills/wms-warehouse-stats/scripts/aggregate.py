@@ -1,12 +1,57 @@
 """Aggregate only normalized, already authorized warehouse rows. No network access."""
+import json
 from bisect import bisect_left
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 
 SCOPE_COLUMNS = {"warehouseCode": "WAREHOUSE_CODE", "orgCode": "ORG_CODE"}
+
+
+def load_report(path):
+    def unique(pairs):
+        item = dict(pairs)
+        if len(item) != len(pairs):
+            raise ValueError("统计输入存在重复字段")
+        return item
+    return json.loads(path.read_text(encoding="utf-8-sig"), parse_float=Decimal, object_pairs_hook=unique)
+
+
+def access(item):
+    return str(item.get("access", "detail")).strip().lower()
+
+
+def check_source(item, *, detail=False, row=False, raw=False):
+    """An explicit denial always wins over cached values or a nominal OK."""
+    if not isinstance(item, dict):
+        raise ValueError("请核对统计数据来源")
+    flags = ("success", "allowed", "authorized", "canView", "permitted", "queryable", "complete", "verified")
+    if detail:
+        flags += ("canViewDetail", "detailAllowed")
+    if raw and (access(item) == "summary" or item.get("summaryOnly") or item.get("canViewHeader", True) is not True):
+        raise ValueError("仅有汇总权限时不能使用原始行")
+    status = str(item.get("status", "OK")).strip().upper()
+    code = str(item.get("code", "OK")).strip().upper()
+    coverage = item.get("coverage", {})
+    if (any(item.get(k, True) is not True for k in flags)
+            or any(item.get(k) for k in ("error", "denied", "partial", "truncated", "unavailableTypes"))
+            or code not in ("OK", "SUCCESS")
+            or (not row and status not in ("OK", "SUCCESS"))
+            or status in ("FAILED", "ERROR", "PARTIAL", "DENIED", "FORBIDDEN", "UNAUTHORIZED",
+                          "E_PERMISSION_DENIED", "PERMISSION_DENIED", "401", "403", "无权限", "无权")
+            or access(item) not in (("detail",) if detail else ("detail", "summary", "header"))
+            or not isinstance(coverage, dict) or coverage.get("complete", True) is not True
+            or coverage.get("partial") or coverage.get("unavailableTypes")
+            or ("queriedTypes" in coverage and (type(coverage["queriedTypes"]) is not int
+                                                or coverage["queriedTypes"] < 1
+                                                or type(coverage.get("visibleTypes")) is not int))
+            or coverage.get("queriedTypes") != coverage.get("visibleTypes")):
+        raise ValueError("当前统计权限、返回状态或覆盖未核实，不能用旧结果计算")
+    for key in ("coverage", "permissions"):
+        if key in item:
+            check_source(item[key], detail=detail, raw=raw)
 
 
 def _scope_filters(report):
@@ -49,6 +94,7 @@ def _trend_counts(pages, expected, basis, positions):
     counts = [0] * len(positions)
     signature, previous, seen = None, -1, 0
     for number, page in enumerate(pages, 1):
+        check_source(page)
         if (not isinstance(page, dict) or page.get("code") != "OK" or page.get("mode") != "TREND"
                 or page.get("appliedFilters") != expected or page.get("dateBasis") != basis
                 or not isinstance(page.get("dateField"), str) or not page["dateField"].strip()):
@@ -61,6 +107,7 @@ def _trend_counts(pages, expected, basis, positions):
         window, items = page.get("pagination"), page.get("items")
         if not isinstance(window, dict) or not isinstance(items, list):
             raise ValueError("缺少趋势分页或统计结果")
+        check_source(window)
         no, size, total = (window.get(k) for k in ("pageNo", "pageSize", "totalCount"))
         if (any(type(i) is not int for i in (no, size, total)) or no != number
                 or not 1 <= size <= 100 or not 0 <= total <= len(positions)):
@@ -71,8 +118,7 @@ def _trend_counts(pages, expected, basis, positions):
                 or len(items) != min(size, total - seen) or window.get("hasMore") is not (seen + len(items) < total)):
             raise ValueError("趋势重复、提前结束或总数变化")
         for row in items:
-            if not isinstance(row, dict):
-                raise ValueError("趋势统计行无效")
+            check_source(row, row=True)
             index = positions.get((row.get("PERIOD_START"), row.get("PERIOD_END")), -1)
             count = row.get("BILL_COUNT")
             if index <= previous or type(count) is not int or count <= 0:
@@ -87,7 +133,8 @@ def _trend_counts(pages, expected, basis, positions):
 
 def _trend_panels(report):
     valid = {"kind", "title", "scope", "start", "end", "metric", "grain", "dateBasis",
-             "warehouseCode", "orgCode", "trendPages"}
+             "warehouseCode", "orgCode", "trendPages", "access", "canExport", "exportAllowed", "authorized",
+             "permissions", "summaryOnly"}
     if report.keys() - valid or report.get("metric") != "bills":
         raise ValueError("趋势页仅支持张数，不能混入明细或其他筛选")
     basis = report.get("dateBasis")
@@ -117,6 +164,15 @@ def _trend_panels(report):
 
 def aggregate(report):
     """Group source rows by business, original unit and clipped calendar period."""
+    if not isinstance(report, dict) or report.get("dateBasis", "BILL_DATE") not in ("BILL_DATE", "SYSTEM_DATE"):
+        raise ValueError("请核对统计日期口径")
+    check_source(report, detail="rows" in report and report.get("metric") != "bills", raw="rows" in report)
+    with localcontext() as context:
+        context.prec = 64
+        return _aggregate(report)
+
+
+def _aggregate(report):
     if "trendPages" in report:
         return _trend_panels(report)
     start, end = calendar_date(report["start"]), calendar_date(report["end"])
@@ -125,7 +181,7 @@ def aggregate(report):
             isinstance(group, str) and group.strip() for group in groups):
         raise ValueError("groups 应列出本次统计的业务类型")
     known = set(groups)
-    if len(known) != len(groups) or metric not in ("bills", "quantity", "weight"):
+    if len({g.strip().casefold() for g in groups}) != len(groups) or metric not in ("bills", "quantity", "weight"):
         raise ValueError("业务类型不能重复，指标仅支持 bills / quantity / weight")
     if not isinstance(gaps, list) or not isinstance(report["rows"], list):
         raise ValueError("rows 和 gaps 都须为数组")
@@ -140,8 +196,10 @@ def aggregate(report):
     seen = {}
     units = {"张"} if metric == "bills" else set()
     for row in report["rows"]:
-        if not isinstance(row, dict):
-            raise ValueError("统计行须为对象")
+        check_source(row, detail=metric != "bills", row=True, raw=True)
+        basis = report.get("dateBasis", "BILL_DATE")
+        if row.get("DATE_BASIS", basis) != basis or row.get("dateBasis", basis) != basis:
+            raise ValueError("统计行日期口径不一致")
         # Check every source row before deduplication, including repeated IDs.
         for key, column, expected in checks:
             if row.get(column, row.get(key)) != expected or row.get(key, expected) != expected:
@@ -150,7 +208,7 @@ def aggregate(report):
         group, key = row["group"], row["id"]
         if group not in known or not start <= day <= end:
             raise ValueError("数据超出已确认的业务类型或期间，请先核实筛选")
-        if not isinstance(key, str) or not key.strip():
+        if not isinstance(key, str) or not key or key != key.strip():
             raise ValueError("缺少稳定的单头或明细唯一标识")
         unit, value = "张", Decimal(1)
         if metric != "bills":
@@ -161,8 +219,11 @@ def aggregate(report):
                 value = Decimal(str(row["value"]))
             except InvalidOperation as error:
                 raise ValueError("缺失或无效的数量、重量不能当作零") from error
-            if not value.is_finite():
-                raise ValueError("数量和重量必须是有限数")
+            if not value.is_finite() or value.adjusted() >= 36 or value.as_tuple().exponent < -18:
+                raise ValueError("数重或精度超出可核对范围")
+            if (unit in ("未知", "待核", "不清楚", "未指定", "无", "-") or
+                    metric == "quantity" and unit == "卷" and value != value.to_integral_value()):
+                raise ValueError("请先核实单位和整卷数量")
         signature = day, group, unit, value
         if key in seen:
             if seen[key] != signature:
@@ -194,6 +255,11 @@ def aggregate(report):
     for unit in sorted(units):
         series = {}
         for group in groups:
+            # No row in this unit is not evidence of a zero in that unit.
+            if metric != "bills" and (unit, group) not in totals:
+                if (unit, group) in ranges or (None, group) in ranges:
+                    series[group] = [None] * len(labels)
+                continue
             points = [0] * len(labels)
             for scope in ((None, None), (unit, None), (None, group), (unit, group)):
                 covered = 0

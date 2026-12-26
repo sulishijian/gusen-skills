@@ -24,6 +24,15 @@ def request(*sources):
 
 
 class TraceTests(unittest.TestCase):
+    def test_nested_access_is_not_weaker_than_top_level(self):
+        for meta in (dict(permissions=dict(canViewDetail=False)), dict(coverage=dict(denied=True)),
+                     dict(pagination=dict(allowed=False)), dict(verified=False)):
+            result = trace(request(dict(source(self.inbound), **meta)))
+            self.assertNotIn("001", str(result))
+        self.inbound["permissions"] = dict(access="summary")
+        with self.assertRaises(ValueError):
+            trace(self.data)
+
     def setUp(self):
         self.inbound = event("入库", "001", 1)
         self.transfer = event("过户", "转", 2, (self.inbound, "原始入库行"))
@@ -68,6 +77,37 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn("秘密", json.dumps(result, ensure_ascii=False))
         self.assertEqual(len(result["时间线"]), 1)
         self.assertIn("仅单头", result["覆盖提示"])
+
+    def test_renamed_page_revocation_blocks_title_only_cache(self):
+        cache = source(dict(self.inbound, status="秘密状态"))
+        bridge = dict(source(), pageId="P")
+        for access in ("denied", "summary", "header"):
+            fresh = dict(source(access=access), name="新流水", pageId="P")
+            for sources in ((cache, bridge, fresh), (fresh, bridge, cache)):
+                result = trace(request(*sources))
+                self.assertEqual(result["时间线"], [])
+                self.assertNotIn("秘密", json.dumps(result, ensure_ascii=False))
+
+    def test_same_coil_different_owners_requires_evidence(self):
+        inbound = dict(self.inbound, facts={"货主": "甲"})
+        dispatch = event("发货", "002", 2)
+        dispatch["keys"]["货主"] = "乙"
+        dispatch["links"] = [dict(by="来源行", type="入库", bill="001", match=["卷号"])]
+        page = dict(source(inbound, dispatch), permittedFacts=["货主"])
+        data = request(page)
+        self.assertFalse(trace(data)["关联"])
+        data["start"] = dict(field="卷号", value="001")
+        self.assertEqual(trace(data)["结果"], "起点待选")
+        data["start"]["owner"] = "甲"
+        result = trace(data)
+        self.assertEqual([r["标识"][2] for r in result["时间线"]], ["001"])
+        self.assertIn("货主不同，请核对过户或来源行", result["覆盖提示"])
+        # A confirmed transfer row can legitimately change the owner.
+        page["rows"] = [inbound, dict(self.transfer, facts={"货主": "乙"})]
+        self.assertEqual(len(trace(data)["时间线"]), 2)
+        page["permittedFacts"] = []
+        self.assertEqual(trace(data)["结果"], "未核实")
+        self.assertFalse(trace(data)["时间线"])
 
     def test_scope_boundaries(self):
         for key in source()["scope"]:

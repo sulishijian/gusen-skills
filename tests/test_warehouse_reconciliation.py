@@ -28,6 +28,81 @@ def task(*items):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_mismatched_per_row_units_never_cancel(self):
+        left = [row("A","1"), dict(row("B","2"), 数量单位="件")]
+        right = [dict(row("A","2"), 数量单位="件"), row("B","1")]
+        result = reconcile(task(*right), left)["汇总"]
+        self.assertEqual(result["差异中另有待核"], 2)
+        self.assertIn("有差异 2 行", result["核对结论"])
+        self.assertIn("待核", result["核对结论"])
+        self.assertNotIn("合计相同", result["核对结论"])
+
+    def test_scope_columns_unknown_unit_and_outer_page_total(self):
+        for name in ("warehouse", " 仓库 ", " warehouse_name ", "owner", "asOf", "货主名称 "):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                reconcile(task(row("A")), [dict(row("A"), **{name:"其他"})])
+        for meta in (dict(totalCount=2), dict(coverage=dict(totalCount=2)), dict(totalCount=True)):
+            job = task(row("A"))
+            job["system"].update(meta)
+            with self.assertRaises(ValueError):
+                reconcile(job, [row("A")])
+        for col in ("TEL_NUM","PLATE_NO","车号","签收人","can_export"):
+            with self.assertRaises(ValueError):
+                reconcile(dict(task(dict(row("A"), **{col:"文本"})), systemColumns={"材质":col}), [row("A")])
+        for field, unit in (("数量", "未知"), ("金额", "不清楚")):
+            a = dict(row("A"), 数量单位=unit, 金额="1", 币种=unit)
+            self.assertIn("待核", reconcile(dict(task(a), compare=[field]), [a])["汇总"])
+
+    def test_row_and_nested_veto_win_even_when_the_totals_match(self):
+        for change in (dict(canViewDetail=False), dict(detailAllowed=1), dict(authorized=False),
+                       dict(allowed=False), dict(denied=True), dict(hasMore=True), dict(summaryOnly=True),
+                       dict(coverage={"complete":False}), dict(permissions={"canViewDetail":False}),
+                       dict(coverage={"partial":True}), dict(role="另一个岗位"), dict(truncated=True)):
+            for layer in range(4):
+                job = task(row("002"))
+                source = job["system"]
+                page = source["pages"][0]
+                [job, source, page, page["rows"][0]][layer].update(change)
+                with self.subTest(change=change, layer=layer), self.assertRaises(ValueError):
+                    reconcile(job, [row("002")])
+        with tempfile.TemporaryDirectory() as d:
+            job = task(dict(row("002"), permissions=dict(canExport=False)))
+            job["system"]["exportAllowed"] = True
+            target = Path(d) / "result.xlsx"
+            with self.assertRaises(ValueError):
+                reconcile(job, [row("002")], output=target)
+            self.assertFalse(target.exists())
+
+    def test_net_zero_is_not_a_match_and_scope_must_be_current(self):
+        client = [row("001", "1000", "kg"), row("002", "2")]
+        job = task(row("001", "2"), row("002", "1"))
+        for item in (job["scope"], job["customerScope"], job["system"]["scope"]):
+            item.update(member="m", department="D", role="R", epoch="1")
+        result = reconcile(job, client)["汇总"]["核对结论"]
+        self.assertIn("有差异 2 行", result)
+        self.assertIn("重量合计相同", result)
+        r = job["system"]["pages"][0]["rows"][0]
+        r["重量"] = "1.95"
+        self.assertIn("少 0.05 吨", reconcile(job, client)["汇总"]["核对结论"])
+        r["数量"] = "1.5"
+        self.assertIn("暂不报", reconcile(job, client)["汇总"]["核对结论"])
+        r.update(epoch="0")
+        with self.assertRaises(ValueError):
+            reconcile(job, client)
+
+    def test_explicit_detail_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "client.csv"
+            path.write_text("库存表\n卷号,重量,重量单位\n0003,1200,公斤\n合计,1.2,吨\n", encoding="utf8")
+            job = dict(task(row("0003")), compare=["重量"], headerRow=2, lastRow=3)
+            with self.assertRaises(ValueError):
+                load_customer(path, job)
+            job["customerComplete"] = True
+            self.assertEqual(reconcile(job, load_customer(path, job))["汇总"]["一致"], 1)
+            job["lastRow"] = 9
+            with self.assertRaises(ValueError):
+                load_customer(path, job)
+
     def test_shift_handover_and_downgrade(self):
         client = [row("0017", "1200", "千克"), row("17", "2"), row("0088", "3")]
         job = task(row("0017"), row("17", "1.9"), row("0088", "1.5"), row("0088", "1.5"))

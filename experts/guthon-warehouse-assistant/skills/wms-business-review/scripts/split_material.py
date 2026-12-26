@@ -87,6 +87,21 @@ def readings(original, terms):
         yield row
 
 
+def clarification(options):
+    if len(options) == 2:
+        a, b = options
+        for x, y in zip(a.get("标识", []), b.get("标识", [])):
+            if x != y:
+                return f"原单上是「{x}」还是「{y}」？"
+        for field in ("规格", "材质", "品名", "产地候选"):
+            if field in a and field in b and a[field] != b[field]:
+                return f"{field.removesuffix('候选')}是「{a[field]}」还是「{b[field]}」？"
+        for field in ("材质", "品名", "产地候选"):
+            if (field in a) != (field in b):
+                return f"「{a.get(field) or b[field]}」是{field.removesuffix('候选')}吗？"
+    return "请按原件给有歧义的两段文字加个空格。"
+
+
 def parse(description, terms):
     output = {"原文": description}
     if not description.strip() or len(description) > 256 or SEPARATOR.fullmatch(description.translate(FULLWIDTH)):
@@ -95,7 +110,7 @@ def parse(description, terms):
     if not options:
         return dict(output, 状态="有未覆盖文字，按手册逐段核对")
     if len(options) > 1:
-        return dict(output, 状态="分界待核", 读法示例=options)
+        return dict(output, 状态="分界待核", 读法示例=options, 确认问题=clarification(options))
     fields = options[0]
     if set(fields) == {"材质"} and fields["材质"].isdigit():
         return dict(output, 状态="孤立数字待核", 读法示例=options)

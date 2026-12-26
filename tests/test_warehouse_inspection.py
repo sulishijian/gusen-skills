@@ -27,6 +27,24 @@ class InspectionTests(unittest.TestCase):
     def findings(self):
         return self.result()["alerts"][0]["findings"]
 
+    def test_row_or_nested_downgrade_is_not_an_alert(self):
+        for layer in (self.row, self.page, self.data, self.source):
+            for change in (dict(canViewDetail=False), dict(authorized=False), dict(canView=False),
+                           dict(detailAllowed=False), dict(denied=True), dict(summaryOnly=True),
+                           dict(permissions=dict(allowed=False)), dict(coverage=dict(detailAllowed=False)),
+                           dict(role="别的岗位"), dict(verified=False)):
+                original = layer.copy()
+                layer.update(change)
+                with self.subTest(change=change):
+                    self.assertNotIn("alerts", self.result())
+                    self.assertNotIn("0001", str(self.result()))
+                layer.clear()
+                layer.update(original)
+        self.source.update(pages=[], access="summary", complete=True, exceptionCount=2, canViewDetail=False)
+        self.assertEqual(self.result()["exceptionCount"], 2)
+        self.source.update(coverage=dict(complete=False))
+        self.assertNotIn("exceptionCount", self.result())
+
     def test_stock_checks_snapshot_and_keeps_lock_components_separate(self):
         self.source.update(rule="stock", asOf="2026-12-13 09:00:00")
         self.row.update(GOODS_DATE="2024-11-01", GOODS_NUM=3, GOODS_WEIGHT="5.0",

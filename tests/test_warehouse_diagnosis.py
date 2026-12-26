@@ -29,6 +29,44 @@ def example():
 
 
 class DiagnosisTests(unittest.TestCase):
+    def test_plain_employee_answer_and_fractional_coils(self):
+        data = example()
+        data["sources"].append(dict(data["sources"][0], tool="wms.queryReportByPage",
+                                    operation="REPORT", facts=dict(pending=True, approvalRequired=True)))
+        self.assertEqual(diagnose(data)["员工答复"], "单据待审，这批还差 1 卷，重量够。")
+        data["sources"][0]["facts"]["quantity"]["supply"][0] = "1.5"
+        with self.assertRaises(ValueError):
+            diagnose(data)
+
+    def test_active_queue_overnight_and_pause(self):
+        wait = dict(start="2026-12-01T23:45+08:00")
+        facts = dict(arrived=True, queued=True, picked=False, exited=False, wait=wait)
+        data = case("车到提不出", facts)
+        for item in (data, *data["sources"]):
+            item["scope"].update(asOf="2026-12-02T00:30+08:00", member="m")
+        answer = lambda: diagnose(data)["员工答复"]
+        self.assertEqual(answer(), "已排队 45 分钟，暂时无法确认是否超时。")
+        wait.update(pausedMinutes=15, limitMinutes=30, operator=">")
+        self.assertIn("计时 30 分钟，未超时", answer())
+        wait["operator"] = ">="
+        self.assertIn("已超时", answer())
+        for value in (True, None):
+            if value:
+                facts["exited"] = value
+            else:
+                del facts["exited"]
+            self.assertNotIn("分钟", answer())
+            self.assertNotIn("已超时", answer())
+        for invalid in (dict(start="2026-12-02T02:30+08:00"), dict(pausedMinutes=46), dict(limitMinutes=True),
+                        dict(start="2026-12-01T23:45"), dict(operator="="), dict(start="2026-12-05")):
+            facts["wait"] = {**wait, **invalid}
+            with self.assertRaises(ValueError):
+                diagnose(data)
+        facts["wait"] = wait
+        data["sources"][0]["scope"]["member"] = "other"
+        with self.assertRaises(ValueError):
+            diagnose(data)
+
     def test_capacity_shared_stock(self):
         data = example()
         result = diagnose(data)
