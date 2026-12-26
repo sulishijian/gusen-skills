@@ -6,7 +6,7 @@ from collections import defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from trace_chain import check_scope, clock, grants, identity, label, rights
+from trace_chain import check_scope, clock, grants, identity, label, read_evidence, rights
 
 PATHS = {"inbound": ("预报", "收货", "入库"), "outbound": ("提单", "发货", "实提")}
 KG = {"t": 1000, "T": 1000, "吨": 1000, "公斤": 1, "千克": 1, "kg": 1, "KG": 1}
@@ -183,7 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     try:
-        payload = json.loads(parser.parse_args().input.read_text(encoding="utf-8-sig"))
+        payload = read_evidence(parser.parse_args().input)
     except (OSError, ValueError):
         parser.error("请核对输入文件")
     print(json.dumps(verify(payload), ensure_ascii=False))

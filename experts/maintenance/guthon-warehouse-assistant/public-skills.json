@@ -1,0 +1,13 @@
+{
+  "repository": "sulishijian/gusen-skills",
+  "commit": "31a9dad4852fccb7917d72a349a5be090e9e0b7d",
+  "skills": [
+    "wms-document-ocr",
+    "wms-inbound-checklist",
+    "wms-ocr-order-entry",
+    "wms-oxr",
+    "wms-person-profile",
+    "wms-report-query",
+    "wms-somark"
+  ]
+}

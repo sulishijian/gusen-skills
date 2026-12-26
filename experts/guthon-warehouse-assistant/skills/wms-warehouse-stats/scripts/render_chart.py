@@ -1,13 +1,13 @@
 """Create self-contained HTML from a single series or normalized warehouse rows."""
 import argparse
-import json
 import math
 import re
 from decimal import Decimal
 from html import escape
 from pathlib import Path
 
-from aggregate import aggregate
+from aggregate import aggregate, check_source, load_report
+from summarize import overview
 
 
 def single_series(report):
@@ -130,10 +130,24 @@ def draw(panel, kind, grain=None):
     for label, entries in zip(labels, zip(*series.values())):
         cells = "".join(f"<td>{v}</td>" if v is not None else '<td class="gap">缺数</td>' for v in entries)
         rows.append(f"<tr><th>{escape(label)}</th>{cells}</tr>")
+    highlights = []
     if grain:
-        totals = "".join(f"<td>{sum(v)}</td>" if None not in v else '<td class="gap">缺数</td>'
-                         for v in series.values())
-        rows.append(f'<tr class="total"><th>期间合计</th>{totals}</tr>')
+        totals = []
+        for group, entries in series.items():
+            summary = overview(labels, entries)
+            if "缺数期间" in summary:
+                text = f'有 {len(summary["缺数期间"])} 期缺数，暂不计算合计和峰值'
+                totals.append('<td class="gap">缺数</td>')
+            else:
+                totals.append(f'<td>{summary["合计"]}</td>')
+                text = f'合计 {summary["合计"]} {unit}'
+                if "最高期" in summary and len(labels) > 1:
+                    dates = summary["最高期"]
+                    when = "、".join(dates[:2]) + (f" 等 {len(dates)} 期" if len(dates) > 2 else "")
+                    text += f' · {when}{"并列" if len(dates) > 1 else ""}最高，{summary["峰值"]} {unit}'
+            highlights.append(f'<li><strong>{escape(group)}</strong>　{escape(text)}</li>')
+        rows.append(f'<tr class="total"><th>期间合计</th>{"".join(totals)}</tr>')
+    summary_html = f'<ul>{"".join(highlights)}</ul>' if highlights else ""
     notes = []
     if grain == "week":
         notes.append("横轴为每期起始日")
@@ -142,14 +156,27 @@ def draw(panel, kind, grain=None):
     if missing_groups:
         notes.append("图底色带表示对应业务缺数")
     caption = f'<p>{" · ".join(notes)}</p>' if notes else ""
-    return (f'<h2>单位　{escape(unit)}</h2><div>{"".join(legend)}</div>{caption}<section>'
+    return (f'<h2>单位　{escape(unit)}</h2>{summary_html}<div>{"".join(legend)}</div>{caption}<section>'
             f'<div style="margin:0 16px 0 {left}px;min-width:{min_width}px">'
             f'<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="{axis_y+15}" role="img" '
             f'aria-label="{escape(unit)}分组图">{"".join(svg)}</svg></div></section>'
             f'<section><table><tr><th>分组</th>{headers}</tr>{"".join(rows)}</table></section>')
 
 
+def check_export(item):
+    if any(item.get(k, True) is not True for k in ("canExport", "exportAllowed")):
+        raise ValueError("当前范围未获准导出")
+    for key in ("rows", "trendPages", "pages", "items"):
+        for child in item.get(key, []):
+            check_export(child)
+    for key in ("coverage", "pagination", "permissions"):
+        if key in item:
+            check_export(item[key])
+
+
 def render(report):
+    check_source(report)
+    check_export(report)
     if report["kind"] not in ("bar", "line") or len({"rows", "points", "trendPages"} & report.keys()) != 1:
         raise ValueError("请选择 bar 或 line，提供 rows、points 或 trendPages 其中一种")
     by_date = "points" not in report
@@ -166,6 +193,8 @@ def render(report):
             'th,td{padding:.5rem .9rem;border-bottom:1px solid #ddd;white-space:nowrap;text-align:right}'
             'th:first-child{text-align:left}svg text{font:13px system-ui}span{margin-right:1em}'
             '.gap{color:#9c4209}.total{font-weight:bold;background:#edf4fa}'
+            'ul{padding:.7rem 1rem;list-style:none;background:#edf4fa;border-left:4px solid #1962a0}'
+            'li{line-height:1.8;overflow-wrap:anywhere}'
             '@media(max-width:720px){.wide{display:none}.narrow{display:inline}svg text{font-size:11px}'
             'body{padding:0 10px;font-size:14px}th,td{padding:.5rem}}'
             '</style>'
@@ -178,8 +207,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        chart = render(json.loads(args.input.read_text(encoding="utf-8-sig"), parse_float=Decimal))
-    except (KeyError, ValueError, TypeError, OverflowError) as error:
-        parser.error(f"统计输入有误，请核对字段、范围和口径。{error}")
+        chart = render(load_report(args.input))
+    except (KeyError, AttributeError, ValueError, TypeError, ArithmeticError, OSError):
+        parser.error("统计输入有误，请核对权限、字段、范围和口径")
     with args.output.open("x", encoding="utf-8") as output:
         output.write(chart)

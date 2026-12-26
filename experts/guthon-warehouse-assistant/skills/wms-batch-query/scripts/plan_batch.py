@@ -6,6 +6,15 @@ from datetime import date
 from pathlib import Path
 
 
+def strict_json(text):
+    def unique(pairs):
+        item = dict(pairs)
+        if len(item) != len(pairs):
+            raise ValueError("存在重复字段，请核对输入")
+        return item
+    return json.loads(text, object_pairs_hook=unique)
+
+
 def positive(value, name, maximum=None):
     if not re.fullmatch(r"[1-9][0-9]{0,5}", str(value)):
         raise ValueError(f"{name} 应为正整数，最多 6 位")
@@ -78,6 +87,15 @@ def check_item(item, default_size, cap, page_limit):
     filters = item.get("filters", {})
     if not isinstance(page, str) or not page or page.strip() != page or not isinstance(filters, dict):
         raise ValueError("每项须指定页面，filters 须为对象")
+    for layer in (cap, cap.get("permissions", {})):
+        access = str(layer.get("access", "DETAIL")).upper()
+        summary = access == "SUMMARY" or layer.get("summaryOnly", False) is not False
+        if ((summary and operation not in ("SUM", "TREND"))
+                or (operation not in ("SUM", "TREND") and layer.get("canViewHeader", True) is not True)
+                or (operation in ("DETAIL", "REPORT", "QUERY") and
+                    (access != "DETAIL" or layer.get("canViewDetail", True) is not True
+                     or layer.get("detailAllowed", True) is not True))):
+            raise ValueError("当前权限不支持该查询层级")
     if page == "BILLS":
         check_bill(operation, filters, cap)
     else:
@@ -110,6 +128,15 @@ def prepare(data):
     cap = data.get("batch")
     if not isinstance(cap, dict) or cap.get("pageId") != "BATCH" or cap.get("operation") != "BATCH":
         raise ValueError("当前连接未声明兼容的 BATCH")
+    for layer in (cap, cap.get("permissions", {})):
+        if (not isinstance(layer, dict)
+                or any(layer.get(k, True) is not True for k in
+                       ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
+                or layer.get("code", "OK") not in ("OK", "SUCCESS")
+                or layer.get("denied") or layer.get("error")
+                or str(layer.get("status", "OK")).upper() not in ("OK", "SUCCESS")
+                or str(layer.get("access", "DETAIL")).upper() not in ("HEADER", "DETAIL", "SUMMARY")):
+            raise ValueError("当前连接不允许批量查询")
     limit = min(50, positive(cap.get("maxRequests"), "maxRequests"))
     budget = min(1000, positive(cap.get("maxTotalPageSize"), "maxTotalPageSize"))
     page_limit = min(100, positive(cap.get("maxPageSize", 100), "maxPageSize"))
@@ -177,7 +204,7 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     source = parser.parse_args().input
     try:
-        plan = prepare(json.loads(source.read_text(encoding="utf-8-sig")))
+        plan = prepare(strict_json(source.read_text(encoding="utf-8-sig")))
     except (ValueError, OSError) as error:
         parser.error(str(error))
     print(compact(plan))

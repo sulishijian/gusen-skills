@@ -13,37 +13,83 @@ def missing(value):
 
 def same_scope(job):
     scope = job.get("scope")
+    schema = job.get("schema")
     return (isinstance(scope, dict) and set(scope) == {"project", "account", "org", "epoch"}
             and all(isinstance(s, str) and s.strip() for s in scope.values())
-            and job.get("schemaScope") == scope)
+            and job.get("schemaScope") == scope and isinstance(schema, dict)
+            and schema.get("denied", False) is False
+            and all(schema.get(flag, True) is True for flag in
+                    ("allowed", "authorized", "permitted", "success", "canDraft")))
 
 
 class Clarify(ValueError):
     """Only fixed, employee-facing questions. Never echo the supplied values."""
 
 
-def replace_cell(rows, index, edit, allowed):
-    """Use the previously observed value to detect stale single-cell edits."""
-    if type(index) is not int or not 0 <= index < len(rows):
-        raise Clarify("要改原单的哪一行？")
-    name, before, value = edit["field"], edit["before"], edit["value"]
-    if not isinstance(name, str) or name not in allowed or not isinstance(rows[index], dict):
+class Verify(ValueError):
+    """The current service or original source must resolve a mapping first."""
+
+
+def blank_question(numbers, label, prefix=""):
+    """Group consecutive missing rows without claiming that filled gaps are blank."""
+    ranges = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    if len(ranges) > 6:
+        return f"{prefix}有{len(numbers)}行没填{label}，要填什么？"
+    spans = [str(a) if a == b else f"{a}至{b}" for a, b in ranges]
+    return f"{prefix}第{'、'.join(spans)}行的{label}填什么？"
+
+
+def take_edits(job, keys, limit):
+    """A transaction has one column and explicit targets. No selectors or implicit fill."""
+    base = dict(job)
+    if ("edit" in base) == ("edits" in base):
+        raise ValueError("请提供一组明确的修改")
+    edits = [base.pop("edit")] if "edit" in base else base.pop("edits")
+    if not (isinstance(edits, list) and 0 < len(edits) <= limit
+            and all(isinstance(e, dict) and set(e) == keys for e in edits)):
+        raise ValueError("修改范围或格式不正确")
+    first = edits[0]
+    if any(e["field"] != first["field"] or e.get("group") != first.get("group") for e in edits):
+        raise Clarify("要统一修改哪个明细区的哪一项？")
+    return base, edits
+
+
+def replace_cells(rows, indices, edits, allowed):
+    """Return only a complete private copy. A missing key is distinct from a blank value."""
+    name = edits[0]["field"]
+    if not isinstance(name, str) or name not in allowed:
         raise Clarify("要改的是哪一项可填写的内容？")
-    if not isinstance(before, str) or rows[index].get(name) != before:
-        raise Clarify("这项内容已经变化，要以哪一份草稿为准？")
-    if not isinstance(value, str) or missing(value) or value.strip() != value:
-        raise Clarify("这项需要改成什么值？")
+    if len(set(indices)) != len(edits):
+        raise Clarify("行号重复，要改原单的哪几行？")
     updated = list(rows)
-    updated[index] = {**rows[index], name: value}
+    for index, edit in zip(indices, edits):
+        if type(index) is not int or not 0 <= index < len(rows) or not isinstance(rows[index], dict):
+            raise Clarify("要改原单的哪一行？")
+        before, value = edit["before"], edit["value"]
+        if ((name not in rows[index] and before is not None)
+                or (name in rows[index] and (not isinstance(before, str) or rows[index][name] != before))):
+            raise Clarify("这项内容已经变化，要以哪一份草稿为准？")
+        if not isinstance(value, str) or missing(value) or value.strip() != value or "\0" in value:
+            raise Clarify("这项需要改成什么值？")
+        updated[index] = {**rows[index], name: value}
     return updated
 
 
-def review_edit(job, revise, inspect):
+def review_edit(job, inspect):
     # A correction invalidates an earlier confirmation even when it needs clarification.
     try:
-        result = inspect(revise(job))
+        result = dict(inspect(job), editAccepted=True)
     except Clarify as exc:
-        result = dict(status="needs_review", question=str(exc), message="未修改草稿，未保存。")
+        result = dict(status="needs_review", question=str(exc), message="未修改草稿，未保存。",
+                      editAccepted=False)
+    except Verify as exc:
+        result = dict(status="needs_review", question="", message=str(exc), editAccepted=False,
+                      requiresVerification=True)
     return dict(result, requiresPreview=True, confirmationValid=False)
 
 

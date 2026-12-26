@@ -248,6 +248,23 @@ class Review:
         if group != "header" and not fields.required:
             self.add("missingOrInvalid", group, number, "", "本行没有有效值")
 
+    def group_question(self, group, rows, fields, by_name):
+        """Use the full section, even when the preview stopped at 50 findings."""
+        item = self.first
+        if (not item or item["group"] != group or group == "header" or not self.question
+                or item["issue"] != "必填" or self.counts["unmapped"]):
+            return
+        ident = item["field"]
+        label = fields.catalog[ident][1]["FIELD_NAME"]
+        if fields.labels.get(label) != ident:
+            self.question = ""
+            return
+        name = label if by_name else ident
+        empty = [i for i, row in enumerate(rows, 1)
+                 if name not in row or isinstance(row[name], str) and not row[name].strip()]
+        if len(empty) > 1:
+            self.question = shared["blank_question"](empty, label)
+
     def result(self, complete):
         # A misbound value may already answer the apparent missing-field question.
         unmapped = self.items["unmapped"]
@@ -306,13 +323,11 @@ def inspect_row(review, group, number, row, compiled, rich, by_name):
 
 
 def revise(job):
-    """Privately replace one mapped value. Never consume a token, confirmation or saved order."""
-    base = dict(job)
-    edit = base.pop("edit")
+    """Revise explicit cells in one visible column of the current form."""
+    base, edits = shared["take_edits"](job, {"group", "row", "field", "before", "value"}, MAX_ROWS)
     schema, draft, rich = validate_scope(base)
-    require(rich and isinstance(edit, dict) and set(edit) == {"group", "row", "field", "before", "value"})
-    group, number = edit["group"], edit["row"]
-    require(isinstance(group, str) and type(number) is int)
+    group, name = edits[0]["group"], edits[0]["field"]
+    require(rich and isinstance(group, str) and all(type(e["row"]) is int for e in edits))
     groups = {name: (fields, rows) for name, fields, rows, _ in sections(schema, draft, rich)}
     if group not in groups:
         raise shared["Clarify"]("要改哪个明细区的内容？")
@@ -320,10 +335,24 @@ def revise(job):
     require(isinstance(fields, list) and isinstance(rows, list)
             and len(fields) <= 1024 and len(rows) <= MAX_ROWS)
     index = FieldIndex(fields, True)
-    allowed = ({label for label, ident in index.labels.items() if ident}
-               if draft.get("fieldMode") == "labels" else
+    by_name = draft.get("fieldMode") == "labels"
+    allowed = ({label for label, ident in index.labels.items() if ident} if by_name else
                {ident for ident, (_, field) in index.catalog.items() if editable(field)})
-    updated = shared["replace_cell"](rows, number if group == "header" else number - 1, edit, allowed)
+    start = 0 if group == "header" else 1
+    positions = [e["row"] - start for e in edits]
+    updated = shared["replace_cells"](rows, positions, edits, allowed)
+    field = index.catalog[index.labels[name] if by_name else name][1]
+    for pos in positions:
+        if ((by_name and index.bind(updated[pos]) is None) or
+                (not by_name and not updated[pos].keys() <= allowed)):
+            raise shared["Verify"]("原稿有未匹配的内容，未修改草稿，未保存。")
+    for e in edits:
+        value = e["value"]
+        if ("choices" in field and value not in field["choices"]) or not valid(value, field):
+            item = dict(group=group, row=e["row"], issue="核对选项" if "choices" in field else "核对格式")
+            raise shared["Clarify"](prompt(item, field.get("FIELD_NAME")) or "这项的正确值是什么？")
+    if len(edits) > 1 and unresolved(field):
+        raise shared["Verify"]("需要核对各行的来源或可选值，未修改草稿，未保存。")
     revised = dict(draft)
     if group == "header":
         revised["header"] = updated[0]
@@ -335,8 +364,8 @@ def revise(job):
 
 
 def plan(job):
-    if isinstance(job, dict) and "edit" in job:
-        return shared["review_edit"](job, revise, plan)
+    if isinstance(job, dict) and ("edit" in job or "edits" in job):
+        return shared["review_edit"](job, lambda current: plan(revise(current)))
     schema, draft, rich = validate_scope(job)
     review = Review()
     row_count = field_count = 0
@@ -350,8 +379,10 @@ def plan(job):
         compiled = FieldIndex(fields, rich)
         if len(rows) < minimum:
             review.add("missingOrInvalid", group, 0, "", "缺少明细", minimum=minimum)
+        by_name = draft.get("fieldMode") == "labels"
         for number, row in enumerate(rows, 0 if group == 'header' else 1):
-            inspect_row(review, group, number, row, compiled, rich, draft.get("fieldMode") == "labels")
+            inspect_row(review, group, number, row, compiled, rich, by_name)
+        review.group_question(group, rows, compiled, by_name)
     require(field_count)
     return review.result(rich and not schema.get("partial", False) and not schema.get("constraints"))
 

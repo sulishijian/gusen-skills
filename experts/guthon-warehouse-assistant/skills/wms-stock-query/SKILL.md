@@ -11,6 +11,8 @@ description: 按货主、仓库、物资、卷批查当前库存、锁定、可�
 
 明确问某张提单“现在给他能装几卷”时，交 `wms-business-review` 按库存表说明复核本单实际可用上限。只问这张单已提多少或还剩多少时，核实提进度即可。
 
+同号多货主或多库时，按员工刚指定的货主和仓库精确定位。仍有多条时只问一个能区分的条件，如“这卷看哪个货主？”无权展示货主名时不列候选名称。明确要全部时按可见货主、仓库分列，不能把同号当同一卷或把各家可供合给一家。
+
 | 所问 | 只读取对应数据 |
 |---|---|
 | 当前明细 | `wms.queryGoodsDetail` 顶层按声明传货主 `COMPANY_NAME`、仓库 `WAREHOUSE_NAME`、大类 `PNTREE_NAME`、品名 `PARTSNAME_NAME`、规格 `GOODS_SPEC`、材质 `GOODS_MATERIAL`、产地 `PRODUCTAREA_NAME`。省略未指定项 |

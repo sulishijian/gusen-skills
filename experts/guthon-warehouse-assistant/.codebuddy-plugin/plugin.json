@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.11.0",
+  "version": "2.12.0",
   "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
   "author": {
     "name": "谷神仓储"
@@ -39,14 +39,14 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "问库存、查单据、做统计。要开单时，按当前表单只问缺的内容，先给你核对。",
-    "en": "Check stock, look up orders and compare totals. Prepare an order using the current form and review it before saving."
+    "zh": "查货、查单、对账、看趋势。告诉我哪儿卡住了，或发张单让我帮你填，保存前先给你核对。",
+    "en": "Check stock, trace orders, reconcile balances and compare trends. Send a document to prepare an order for review before saving."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
   "defaultInitPrompt": {
-    "zh": "帮我看看现在库里还剩多少货，按仓库报个总数就行",
-    "en": "How much stock is left now? Give me totals by warehouse."
+    "zh": "我能看的各个库还剩多少货？件数和重量分开报。",
+    "en": "How much stock is left in each warehouse I can view? Show quantities and weights separately."
   },
   "plugin": "guthon-warehouse-assistant",
   "tags": [
@@ -65,16 +65,16 @@
   ],
   "quickPrompts": [
     {
-      "zh": "帮我看看现在库里还剩多少货，按仓库报个总数就行",
-      "en": "How much stock is left now? Give me totals by warehouse."
+      "zh": "我能看的各个库还剩多少货？件数和重量分开报。",
+      "en": "How much stock is left in each warehouse I can view? Show quantities and weights separately."
     },
     {
-      "zh": "这个库上个月每天开了几张入库单？画个折线图",
-      "en": "Plot daily inbound order counts for this warehouse last month."
+      "zh": "这个库上个月哪天开的入库单最多？按天画个折线图。",
+      "en": "Which day had the most inbound orders here last month? Plot the daily counts."
     },
     {
-      "zh": "照这张单帮我填一张新的，缺什么问我，先别存",
-      "en": "Draft a new order based on this one. Ask for missing details and leave it unsaved."
+      "zh": "照这张单帮我填一张新的，几行都缺同一项就一起问，先别存。",
+      "en": "Draft a new order from this one. Ask once for any field missing on several rows. Do not save yet."
     }
   ]
 }

@@ -13,6 +13,18 @@ match = runpy.run_path(str(ROOT / "skills/wms-pickup-stock-check/scripts/check_c
 
 
 class Pickup(unittest.TestCase):
+    def test_nested_downgrade_rejects_pickup_and_available_stock(self):
+        for field in ("permissions", "coverage", "pagination"):
+            data = deepcopy(self.data)
+            data["sources"]["库存"]["rows"][0][field] = dict(detailAllowed=False)
+            self.reject(data)
+            stock = dict(STOCK_KEY="K", GOODS_SUPPLYNUM="2", GOODS_SUPPLYWEIGHT="12",
+                         PARTSNAME_NUMUNIT="卷", PARTSNAME_WEIGHTUNIT="吨")
+            stock[field] = dict(authorized=False)
+            line = dict(rowId="1", quantity="1", weight="8", quantityUnit="卷", weightUnit="吨")
+            with self.assertRaises(ValueError):
+                match(dict(lines=[line], rows=[dict(rowId="1", status="matched", stock=stock)]))
+
     def setUp(self):
         scope = dict(project="项目甲", member="会员", department="甲部", role="经办", account="A", org="O",
                      warehouse="库", owner="甲", batch="0001", basis="净重", method="明细发货",
@@ -59,12 +71,21 @@ class Pickup(unittest.TestCase):
         result = verify_pickup(self.data)
         self.assertEqual(result["该行可用"], {"数量":"5 卷","重量":"19.5 吨"})
         self.assertEqual(result["上限"], {"数量":"4 卷","重量":"19.5 吨"})
+        self.assertEqual(result["按未提量尚缺"], {"重量":"1.5 吨"})
         rows[-1]["stockKey"] = "01"
         self.reject(self.data)
 
     def test_already_deducted_locks_not_counted_again(self):
         self.data["sources"]["库存"]["rows"][0]["locked"] = {"数量":"1卷","重量":"8吨"}
         self.assertEqual(verify_pickup(self.data)["上限"], {"数量":"3 卷","重量":"14 吨"})
+        self.assertEqual(verify_pickup(self.data)["按未提量尚缺"], {"数量":"1 卷","重量":"7 吨"})
+
+    def test_blocked_and_unverified_have_different_replies(self):
+        row = self.data["sources"]["库存"]["rows"][0]
+        row["frozen"] = True
+        self.assertIn("有冻结", verify_pickup(self.data)["原因"])
+        del row["frozen"]
+        self.assertIn("未排除", verify_pickup(self.data)["原因"])
 
     def test_scope_identity_permissions_and_gaps(self):
         for key in ("account","member","department","role","org","project","warehouse","owner","asOf","batch","method"):

@@ -29,7 +29,7 @@ KILOGRAMS = {"吨": 1000, "t": 1000, "T": 1000, "千克": 1, "公斤": 1, "kg": 
 GAPS = {"dispatch": ("已安排未实提", "实提超安排"), "pickup": ("提单未提完", "实提超需求"),
         "transfer": ("过户预报待执行", "过户量超预报"), "transit": ("调拨到库待核", "实入超实拨")}
 DIMENSIONS = ("project", "account", "org", "warehouse")
-IDENTITY = ("member", "department", "role")
+IDENTITY = ("member", "department", "role", "connection", "epoch")
 ERRORS = (ValueError, KeyError, TypeError, AttributeError, InvalidOperation, OverflowError)
 DENY = {"DENIED", "FORBIDDEN", "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403",
         "无权", "无权限", "权限不足"}
@@ -56,6 +56,12 @@ def safe_field(name, allow_money=False):
     require(normalized and not PRIVATE.search(normalized) and (allow_money or not MONEY.search(normalized)))
 
 
+def unique(pairs):
+    result = dict(pairs)
+    require(len(pairs) == len(result))
+    return result
+
+
 def evidence(data, source):
     yield data
     yield source
@@ -67,11 +73,15 @@ def evidence(data, source):
 def limits(data, source, scope):
     # An explicit restriction on a job, page or row overrides old detail on that page.
     flags = set()
-    for item in evidence(data, source):
+    for item in checked_layers(data, source):
         access = str(item.get("access", "detail")).strip().lower()
         code, status = (str(item.get(k, "OK")).strip().upper() for k in ("code", "status"))
-        if {access.upper(), code, status} & DENY:
+        if ({access.upper(), code, status} & DENY or item.get("denied", False) is not False
+                or any(item.get(k, True) is not True for k in ("canView", "authorized", "permitted", "allowed"))):
             return {"无权"}
+        if (item.get("summaryOnly", False) is not False or
+                any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))):
+            flags.add("仅汇总")
         if source["rule"] == "fee" and access != "summary" and "permittedFacts" in item:
             facts = item["permittedFacts"]
             if not isinstance(facts, list) or "金额" not in facts:
@@ -83,6 +93,7 @@ def limits(data, source, scope):
         elif access != "detail":
             flags.add("待核")
         if (item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items())
+                or any(k in item and k not in scope for k in IDENTITY) or item.get("verified", True) is not True
                 or item.get("pageId", source.get("pageId")) != source.get("pageId")
                 or item.get("success", True) is not True or item.get("error") or item.get("queryable", True) is not True
                 or code not in ("OK", "SUCCESS", "PARTIAL") or status in ("ERROR", "FAILED", "FAILURE", "FAIL", "查询失败")
@@ -90,9 +101,20 @@ def limits(data, source, scope):
                 or ("tool" in item and not WMS_TOOL.fullmatch(text(item["tool"])))):
             flags.add("待核")
         if (item.get("complete", True) is not True or item.get("partial") or "PARTIAL" in (status, code)
-                or (item.get("coverage") or {}).get("unavailableTypes")):
+                or item.get("unavailableTypes") or item.get("truncated")
+                or (item is data or item is source) and item.get("hasMore")):
             flags.add("未取齐")
     return flags
+
+
+def checked_layers(data, source):
+    for item in evidence(data, source):
+        yield item
+        for field in ("coverage", "permissions"):
+            if field in item:
+                meta = item[field]
+                require(isinstance(meta, dict) and not meta.keys() & {"permissions", "coverage"})
+                yield meta
 
 
 def number(value):
@@ -554,7 +576,7 @@ def inspect_source(source, scope, incomplete=False, job=None, omitted=None):
 
 def omissions(data, source):
     omitted = set()
-    for part in evidence(data, source):
+    for part in checked_layers(data, source):
         items = part.get("omittedColumns", [])
         require(isinstance(items, list))
         omitted.update(text(x.get("name") if isinstance(x, dict) else x).casefold() for x in items)
@@ -619,7 +641,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     try:
-        payload = json.loads(cli.parse_args().input.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+        payload = json.loads(cli.parse_args().input.read_text(encoding="utf-8-sig"),
+                             parse_float=Decimal, object_pairs_hook=unique)
         print(json.dumps(inspect_reports(payload), ensure_ascii=False))
     except ERRORS + (OSError,):
         cli.error("核对输入范围、数据结构和来源授权")

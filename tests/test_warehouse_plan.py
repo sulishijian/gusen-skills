@@ -22,6 +22,44 @@ def fact(status="待查", signal="", access="明细"):
 
 
 class WorkPlanTests(unittest.TestCase):
+    def test_stale_role_and_one_direct_personal_goal(self):
+        job = sample("我还有啥")
+        for scope in (job["scope"], job["snapshot"]["scope"]):
+            scope["role"] = "审核"
+        job["snapshot"].update(role="主管", tasks={"积压":fact(), "在途":fact()})
+        with self.assertRaises(ValueError):
+            plan(job)
+        job["goals"] = ["待我审核"]
+        job["snapshot"].update(role="审核", tasks={"待我审核":dict(fact("已核",access="本人待办汇总"),
+                                                                counts=dict(total=3, unit="张"))})
+        self.assertEqual(plan(job)["本人答复"], "你待审 3 张。")
+
+    def test_only_mine_even_when_supervisor_can_see_all(self):
+        job = sample("本人待办")
+        job["brief"] = False
+        tasks = {"积压":fact(), "待收":fact(), "待我审核":fact("已核", access="汇总")}
+        job["snapshot"].update(role="主管", access="明细", tasks=tasks)
+        result = plan(job)
+        self.assertFalse(result["下一批"] or result["已核"] or result["建议"])
+        self.assertEqual(result["待办提示"], "暂时无法核实你的待办。")
+        tasks.update(待我审核=dict(fact("已核", access="本人待办汇总"), counts=dict(total=4, unit="张")),
+                     待发=fact(access="本人待办汇总"))
+        self.assertEqual(plan(job)["本人答复"], "你待审 4 张。")
+        self.assertEqual(list(plan(job)["下一批"]), ["待发"])
+        job["goals"].append("待发")
+        self.assertNotIn("本人答复", plan(job))
+        job["goals"].append("积压")
+        with self.assertRaises(ValueError):
+            plan(job)
+
+    def test_assignment_context_changes_invalidate_snapshot(self):
+        for key in api["CONTEXT"]:
+            job = sample("库存")
+            job["scope"][key] = "当前"
+            job["snapshot"]["scope"][key] = "旧"
+            with self.assertRaises(ValueError):
+                plan(job)
+
     def test_example_is_runnable_and_uses_registered_skills(self):
         result = plan(sample())
         self.assertEqual(list(result["下一批"]), ["追溯", "发货"])

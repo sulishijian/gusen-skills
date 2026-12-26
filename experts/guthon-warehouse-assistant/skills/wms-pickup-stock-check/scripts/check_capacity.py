@@ -1,18 +1,17 @@
 """Compare matched pickup demand with each stock balance once. No WMS calls."""
 import argparse
 import json
-from decimal import Decimal, InvalidOperation
+import re
+from collections import defaultdict
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 
 def number(value):
-    try:
-        amount = Decimal(str(value))
-    except InvalidOperation as exc:
-        raise ValueError("缺少有效件数或重量") from exc
-    if not amount.is_finite() or amount < 0:
-        raise ValueError("件数或重量超出范围")
-    return amount
+    # Bound imported decimals before arithmetic. Keep source precision and leading zeroes.
+    if not re.fullmatch(r"[0-9]{1,24}(?:\.[0-9]{1,12})?", str(value)):
+        raise ValueError("件数或重量缺失、为负或格式待核")
+    return Decimal(str(value))
 
 
 WEIGHT_UNITS = {"t": "吨", "公吨": "吨", "kg": "千克", "公斤": "千克", "lb": "磅"}
@@ -47,6 +46,16 @@ MATERIAL_FIELDS = {
     "origin": "PRODUCTAREA_NAME", "entryBatch": "GOODS_ENTRYBATCHOLD",
     "summaryBatch": "SUMGOODS_BATCH", "coil": "GOODS_CODESTR2",
 }
+LABELS = dict(name="品名", spec="规格", grade="材质", origin="产地", entryBatch="原始批号",
+              summaryBatch="汇总批号", coil="卷号")
+REASONS = {
+    "invalid_line": "请核对原行的品名、规格和件重", "missing_unit": "请补重量单位",
+    "review_required": "原件或指定卷批待核", "multiple": "请选库存批次",
+    "batch_not_found": "指定卷批未匹配", "product_not_found": "物资条件未匹配",
+    "unit_mismatch": "重量单位不符，核对后重新匹配", "already_in_draft": "已在草稿中，勿重复选用",
+    "none": "当前条件未匹配", "capacity_short": "没有单批同时满足件重",
+    "insufficient": "扣除前行后不足", "未返回": "缺少本行回包",
+}
 SPEC_SYMBOLS = str.maketrans("×＊ｘＸxX", "******", " 　")
 
 
@@ -71,7 +80,7 @@ def demand(line, stock, data, unit=None):
     for field, column in MATERIAL_FIELDS.items():
         expected = line.get(field)
         if expected not in (None, "") and stock_value(field, expected) != stock_value(field, stock.get(column)):
-            raise ValueError(f"{field} 与库存不符或缺少对应字段，请重新匹配")
+            raise ValueError(f"{LABELS[field]}与库存不符或未返回，请重新匹配")
     for field, column in (("warehouseCode", "WAREHOUSE_CODE"), ("companyCode", "COMPANY_CODE")):
         for expected in (data.get(field), line.get(field)):
             if expected and expected != stock.get(column):
@@ -82,6 +91,8 @@ def demand(line, stock, data, unit=None):
     count_unit = stock.get("PARTSNAME_NUMUNIT")
     if quantity and (not isinstance(count_unit, str) or not count_unit.strip() or count_unit != line.get("quantityUnit")):
         raise ValueError("计数单位待核实")
+    if count_unit == "卷" and quantity != quantity.to_integral_value():
+        raise ValueError("请核对整卷数量")
     return quantity, weight
 
 
@@ -92,13 +103,17 @@ def availability(stock):
     for field in ("WAREHOUSE_CODE", "COMPANY_CODE"):
         if stock.get(field) is not None and not isinstance(stock[field], (str, int)):
             raise ValueError("货主或仓库编码待核实")
-    return (number(stock.get("GOODS_SUPPLYNUM")), number(stock.get("GOODS_SUPPLYWEIGHT")),
+    available = number(stock.get("GOODS_SUPPLYNUM"))
+    if stock.get("PARTSNAME_NUMUNIT") == "卷" and available != available.to_integral_value():
+        raise ValueError("请核对可供整卷数量")
+    return (available, number(stock.get("GOODS_SUPPLYWEIGHT")),
             stock.get("PARTSNAME_NUMUNIT"), weight_unit(stock.get("PARTSNAME_WEIGHTUNIT")),
             stock.get("WAREHOUSE_CODE"), stock.get("COMPANY_CODE"))
 
 
 def balance(stock):
     return (*availability(stock), stock.get("DATA_TIMESTAMP"), "GOODS_QUALITYFLAG" in stock,
+            stock.get("GOODS_METERING"), stock.get("GOODS_ID"), stock.get("SUMGOODS_ID"),
             tuple(stock_value(field, stock.get(column)) for field, column in MATERIAL_FIELDS.items()))
 
 
@@ -119,32 +134,38 @@ def estimate_shortfall(related, lines, rows, data, stock, used_num, used_weight)
     return {"数量": measure(used_num, quantity, count_unit), "重量": measure(used_weight, weight, unit)}
 
 
-def check_access(item, scope):
+def check_access(item, scope, *, nested=False, candidates=False):
     if not isinstance(item, dict):
         raise ValueError("原行或可供证据格式待核")
-    code = str(item.get("code", "OK")).upper()
-    status = str(item.get("status", "")).upper()
-    flags = ("allowed", "authorized", "canView", "canViewDetail", "detailAllowed", "queryable", "success", "complete")
+    code = str(item.get("code", "OK")).strip().upper()
+    status = str(item.get("status", "")).strip().upper()
+    for key in ("permissions", "coverage", "pagination"):
+        if key in item:
+            if nested:
+                raise ValueError("权限或覆盖层级无法核实")
+            check_access(item[key], scope, nested=True, candidates=key == "pagination" and status == "MULTIPLE")
+    flags = ("allowed", "authorized", "permitted", "canView", "canViewDetail", "detailAllowed", "queryable",
+             "success", "complete", "verified")
+    if (item.get("unavailableTypes") or (item.get("hasMore") and not candidates and status != "MULTIPLE")
+            or "tool" in item and not re.fullmatch(r"wms\.[A-Za-z][A-Za-z0-9_]*", str(item["tool"]))):
+        raise ValueError("取数范围或来源待核，不能复用本次匹配")
     if (code not in ("OK", "SUCCESS") or status in ("ERROR", "FAILED", "DENIED", "FORBIDDEN", "PARTIAL",
-            "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403", "无权", "无权限")
+            "E_PERMISSION_DENIED", "PERMISSION_DENIED", "UNAUTHORIZED", "401", "403", "无权", "无权限",
+            "SUMMARY", "仅汇总", "权限不足", "UNAVAILABLE", "FAIL")
             or any(item.get(key, True) is not True for key in flags)
-            or any(item.get(key) for key in ("partial", "denied", "error", "truncated"))
-            or item.get("access", "detail") != "detail" or item.get("scope", scope) != scope
+            or any(item.get(key) for key in ("partial", "denied", "error", "truncated", "summaryOnly"))
+            or item.get("access", "detail") not in ("DETAIL", "detail") or item.get("scope", scope) != scope
             or any(item.get(k, v) != v for k, v in scope.items())):
         raise ValueError("明细权限、取数范围或返回状态已变化，请重新核对")
 
 
-def reconcile(data):
-    scope = data.get("scope", {})
-    if not isinstance(scope, dict):
-        raise ValueError("请核实当前范围")
-    check_access(data, scope)
-    if "stockType" in data and data["stockType"] not in ("现货发货", "明细发货", "汇总发货"):
-        raise ValueError("请先核对发货方式")
-    lines, rows = by_id(data["lines"]), by_id(data["rows"])
-    if not lines or rows.keys() - lines.keys():
-        raise ValueError("缺少原行或回包出现额外行号")
+def check_groups(lines, rows, data, scope):
     pending, groups, by_stock = {}, {}, {}
+    stale, same_coil = set(), defaultdict(set)
+    excluded = data.get("existingStockKeys", [])
+    if not isinstance(excluded, list) or not all(isinstance(k, str) and k.strip() == k and k for k in excluded):
+        raise ValueError("请核实草稿已用库存")
+    excluded = set(excluded)
     for row_id, line in lines.items():
         row = rows.get(row_id, {})
         check_access(line, scope)
@@ -155,21 +176,60 @@ def reconcile(data):
         stock = row.get("stock") if status == "matched" else None
         actual = stock.get("STOCK_KEY") if isinstance(stock, dict) else None
         key = line.get("stockKey", actual)
-        # 先按原单顺序索引选批，保留缺回包行和后续校验转为待核的行。
         if isinstance(key, str) and key.strip():
             by_stock.setdefault(key, []).append(row_id)
         if status != "matched":
-            pending[row_id] = status or "未返回"
-        elif not isinstance(actual, str) or not actual.strip() or key != actual:
+            pending[row_id] = status if isinstance(status, str) and status in REASONS else (
+                "未返回" if not row else "本行结果待核")
+        elif not isinstance(actual, str) or not actual or actual.strip() != actual or key != actual:
+            # A changed selection and its previous stock can both have stale shared balances.
+            stale.update(k for k in (key, actual) if isinstance(k, str))
             pending[row_id] = "库存标识缺失或与选批不一致，请重新匹配"
+        elif key in excluded:
+            pending[row_id] = "already_in_draft"
         else:
             groups.setdefault(key, stock)
+            coil = stock.get("GOODS_CODESTR2")
+            if isinstance(coil, str) and coil.strip() and stock.get("PARTSNAME_NUMUNIT") == "卷":
+                same_coil[coil].add(key)
+    for key in stale:
+        for i in by_stock.get(key, ()):
+            pending[i] = "换批前后回包不一致，请整单重查"
+    for keys in same_coil.values():
+        if len(keys) > 1:
+            for key in keys:
+                for i in by_stock[key]:
+                    pending[i] = "同一卷号对应多条库存，请核对货主、产地和码单"
+    return pending, groups, by_stock
 
-    results = []
+
+def reconcile(data):
+    with localcontext() as context:
+        context.prec = 64
+        return _reconcile(data)
+
+
+def _reconcile(data):
+    scope = data.get("scope", {})
+    if not isinstance(scope, dict):
+        raise ValueError("请核实当前范围")
+    check_access(data, scope)
+    if data.get("status", "OK") not in ("OK", "SUCCESS", "ok", "success", "stock_matched"):
+        raise ValueError("匹配结果未核实或尚未取齐，请重新核对")
+    if "stockType" in data and data["stockType"] not in ("现货发货", "明细发货", "汇总发货"):
+        raise ValueError("请先核对发货方式")
+    lines, rows = by_id(data["lines"]), by_id(data["rows"])
+    if not lines or rows.keys() - lines.keys():
+        raise ValueError("缺少原行或回包出现额外行号")
+    pending, groups, by_stock = check_groups(lines, rows, data, scope)
+
+    results, shortages = [], []
     scopes = set()
     for key, stock in groups.items():
         all_ids = by_stock[key]
         ids = [i for i in all_ids if i not in pending] if pending else all_ids
+        if not ids:
+            continue
         try:
             if len(ids) == 1:
                 base = availability(stock)
@@ -209,6 +269,17 @@ def reconcile(data):
                     related, lines, rows, data, stock, used_num, used_weight)
             except ValueError as error:
                 result["缺口待核原因"] = str(error)
+        # A shared deficit belongs to the whole selected batch, never to an arbitrary last row.
+        estimate = result.get("含待核行的缺口试算")
+        amounts = estimate or result
+        gaps = {}
+        for dim in ("数量", "重量"):
+            delta = Decimal(amounts[dim]["差额"])
+            if delta < 0:
+                gaps[dim] = format((-delta).normalize(), "f") + " " + amounts[dim]["单位"]
+        if gaps:
+            shortages.append({"原行": all_ids if estimate else matched, "缺口": gaps,
+                              "口径": "含待核行试算" if estimate else "已匹配行"})
         results.append(result)
 
     if len(scopes) > 1:
@@ -219,7 +290,15 @@ def reconcile(data):
         status = "所选库存累计不足"
     else:
         status = "已匹配行件重均可覆盖"
-    return {"整单件重": status, "已匹配行复算": results, "待核行": pending}
+    return {"整单件重": status, "已匹配行复算": results, "待核行": pending, "缺口清单": shortages,
+            "待核原因": {i: REASONS.get(pending[i], pending[i]) for i in lines if i in pending}}
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("输入存在重复字段")
+    return obj
 
 
 if __name__ == "__main__":
@@ -227,7 +306,8 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     source = parser.parse_args().input
     try:
-        result = reconcile(json.loads(source.read_text(encoding="utf-8-sig"), parse_float=Decimal))
-    except (KeyError, TypeError, ValueError, OSError) as error:
-        parser.error(f"无法复算，请核对原行与库存回包。{error}")
+        result = reconcile(json.loads(source.read_text(encoding="utf-8-sig"), parse_float=Decimal,
+                                      object_pairs_hook=unique))
+    except (KeyError, TypeError, ValueError, OSError):
+        parser.error("无法复算，请核对原行、库存回包及当前授权")
     print(json.dumps(result, ensure_ascii=False))

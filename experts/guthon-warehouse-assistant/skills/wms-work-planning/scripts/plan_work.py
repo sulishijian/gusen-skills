@@ -51,6 +51,7 @@ MODES = {"待查", "已核", "查空", "受限", "未接入", "不完整"}
 SUMMARY = {"经营汇总", "趋势", "库存", "积压", "预警", "待结算", "待收", "待发",
            "待上架", "待验", "待我审核", "待制单", "在途", "我经办"}
 SCOPE = {"project", "account", "org", "epoch", "target"}
+CONTEXT = {"connection", "department", "member", "role"}
 
 
 def require(ok):
@@ -87,16 +88,22 @@ def plan(job):
     require(isinstance(job, dict) and set(job) - {"brief"} == {"scope", "snapshot", "goals", "exclude"})
     brief = job.get("brief", True)
     scope, snap, goals = job["scope"], job["snapshot"], job["goals"]
-    require(isinstance(scope, dict) and scope.keys() == SCOPE and
+    require(isinstance(scope, dict) and SCOPE <= scope.keys() <= SCOPE | CONTEXT and
             all(isinstance(v, str) and v.strip() == v and v for v in scope.values()))
     require(isinstance(snap, dict) and set(snap) == {"scope", "role", "access", "tasks"} and
             snap["scope"] == scope and isinstance(snap["access"], str) and snap["access"] in ACCESS)
     tasks, role = snap["tasks"], snap["role"]
     require(isinstance(role, str) and role in (*ROLES, "未确定"))
+    if scope.get("role") in ROLES:
+        require(scope["role"] == role)
     require(isinstance(tasks, dict) and tasks.keys() <= SKILL.keys())
-    require(goals and valid_list(goals, set(SKILL) | set(DEEP) | {"我还有啥", "差异追踪", "缺货查因"}))
+    require(goals and valid_list(goals, set(SKILL) | set(DEEP) | {"我还有啥", "本人待办", "差异追踪", "缺货查因"}))
     require(type(brief) is bool and valid_list(job["exclude"], SKILL))
     exclusions = set(job["exclude"])
+    mine = "本人待办" in goals or (set(goals) == {"待我审核"} and
+            isinstance(tasks.get("待我审核"), dict) and tasks["待我审核"].get("access") == PERSONAL)
+    if mine:
+        require(set(goals) <= PERSONAL_TASKS | {"本人待办"})
     reads, stops, checked, questions = {}, {}, {}, []
     if snap["access"] == "拒绝":
         return {"下一批": {}, "停止或待核": {"本次范围": "受限"}, "已核": [], "追问": [], "建议": []}
@@ -108,7 +115,7 @@ def plan(job):
                 (not data["signal"] or (key, data["signal"]) in FOLLOW))
 
         if "counts" in data:
-            require(snap["access"] == PERSONAL)
+            require(snap["access"] == PERSONAL or mine)
             replies[key] = personal_line(key, data)
 
     def state(key):
@@ -119,7 +126,7 @@ def plan(job):
             return "待核权限"
         if data["access"] == "拒绝" or data["status"] == "受限":
             return "受限"
-        if PERSONAL in (snap["access"], data["access"]):
+        if mine or PERSONAL in (snap["access"], data["access"]):
             if key not in PERSONAL_TASKS or data["access"] != PERSONAL:
                 return "受限"
             return data["status"]
@@ -139,7 +146,12 @@ def plan(job):
         return status
 
     for goal in dict.fromkeys(goals):
-        if goal == "我还有啥":
+        if goal == "本人待办" or (goal == "我还有啥" and snap["access"] == PERSONAL):
+            specific = [k for k in goals if k in PERSONAL_TASKS] if mine else []
+            assigned = [k for k in tasks if k in PERSONAL_TASKS and tasks[k]["access"] == PERSONAL]
+            for item in specific or assigned or [k for k in ROLES.get(role, []) if k in PERSONAL_TASKS]:
+                schedule(item)
+        elif goal == "我还有啥":
             if role not in ROLES:
                 questions.append("你想看自己要办的事，还是库里的积压？")
             for item in ROLES.get(role, []):
@@ -161,7 +173,7 @@ def plan(job):
                 if goal in ("开不了", "单卡住") and status != "已核":
                     break
     tips = []
-    if not brief and snap["access"] == "明细":
+    if not mine and not brief and snap["access"] == "明细":
         for item in checked.items():
             if item in FOLLOW:
                 target, hint = FOLLOW[item]
@@ -169,10 +181,12 @@ def plan(job):
                         tasks[target]["access"] == "明细" and hint not in tips):
                     tips.append(hint)
     result = {"下一批": reads, "停止或待核": stops, "已核": list(checked), "追问": questions, "建议": tips[:2]}
-    if snap["access"] == PERSONAL and replies:
+    if snap["access"] == PERSONAL or mine:
         lines = [replies[key] for key in checked if key in replies]
         if lines:
             result["本人答复"] = "\n".join(lines)
+        elif not reads and (stops or not (exclusions & PERSONAL_TASKS)):
+            result["待办提示"] = "暂时无法核实你的待办。"
     return result
 
 
@@ -181,5 +195,5 @@ if __name__ == "__main__":
         require(len(sys.argv) == 2)
         request = json.loads(Path(sys.argv[1]).read_bytes(), object_pairs_hook=unique)
         print(json.dumps(plan(request), ensure_ascii=False))
-    except (ValueError, TypeError, OSError, IndexError, RecursionError):
+    except (ValueError, TypeError, KeyError, OSError, IndexError, RecursionError):
         sys.exit("未生成计划，请核实当前授权范围和任务状态")

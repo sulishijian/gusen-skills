@@ -28,6 +28,94 @@ def job():
 
 
 class DraftFormTests(unittest.TestCase):
+    def test_answer_once_then_correct_only_the_named_rows_in_the_current_section(self):
+        j = job()
+        area = field("Area", FIELD_NAME="作业区", required=True, inputKind="choice", choices=["东区", "西区"])
+        j["schema"].update(acceptLabels=True, headerFields=[], lineFields=[area, field("Lot", FIELD_NAME="批号")],
+                           sections=[dict(id="After", fields=[area])])
+        j["draft"].update(fieldMode="labels", lines=[{"作业区": "西区"}, {"批号": "001"}, {"作业区": ""}, {},
+                                                    {"作业区": "西区"}, {"批号": "0"}],
+                          sections={"After": [{}]})
+        self.assertEqual(plan(j)["question"], "第2至4、6行的作业区填什么？")
+        # “缺的都填东区” only fills those four blanks. The same caption on the next tab stays blank.
+        changes = [dict(group="lines", row=i, field="作业区", before="" if i == 3 else None, value="东区")
+                   for i in (2, 3, 4, 6)]
+        first = dict(j, edits=changes)
+        out = plan(first)
+        self.assertEqual(out["first"]["group"], "After")
+        self.assertEqual(out["question"], "第1行的作业区填什么？")
+        self.assertTrue(out["editAccepted"] and out["requiresPreview"])
+        self.assertFalse(out["confirmationValid"])
+        self.assertNotIn("东区", str(out))
+        changed = revise(first)
+        self.assertEqual(changed["draft"]["lines"][1], {"批号": "001", "作业区": "东区"})
+        self.assertEqual(changed["draft"]["lines"][5], {"批号": "0", "作业区": "东区"})
+        self.assertEqual(j["draft"]["lines"][2], {"作业区": ""})
+        # “第2、4行改回西区” must use the latest full draft, then re-check every section.
+        second = dict(changed, edits=[dict(changes[0], row=i, before="东区", value="西区") for i in (2, 4)])
+        corrected = revise(second)
+        self.assertEqual([r["作业区"] for r in corrected["draft"]["lines"]],
+                         ["西区", "西区", "东区", "西区", "西区", "东区"])
+        self.assertFalse(plan(dict(corrected, edits=changes))["editAccepted"])
+
+    def test_batch_rejects_any_stale_value_duplicate_wrong_field_or_invalid_number(self):
+        j = job()
+        j["schema"].update(headerFields=[], lineFields=[
+            field("Qty", FIELD_NAME="数量", inputKind="number", DATA_TYPE="DECIMAL", precision=6, scale=2),
+            field("Remark")])
+        j["draft"]["lines"] = [dict(Qty="0"), dict(Qty="0003")]
+        first = dict(group="lines", row=1, field="Qty", before="0", value="2.00")
+        last = dict(first, row=2, before="0003", value="5.25")
+        current = copy.deepcopy(j)
+        for patch in [dict(row=1), dict(row=3), dict(group="header"), dict(field="Remark"),
+                      dict(before="3"), dict(before=None), dict(value="待定"), dict(value="5.222")]:
+            bad = dict(j, edits=[first, dict(last, **patch)])
+            with self.subTest(patch=patch):
+                out = plan(bad)
+                self.assertEqual(out["status"], "needs_review")
+                self.assertFalse(out["editAccepted"] or out["confirmationValid"])
+                self.assertTrue(out["requiresPreview"] and out["question"])
+                self.assertNotIn("0003", str(out))
+                with self.assertRaises(ValueError):
+                    revise(bad)
+                self.assertEqual(j, current)
+        self.assertEqual(revise(dict(j, edits=[first, last]))["draft"]["lines"], [dict(Qty="2.00"), dict(Qty="5.25")])
+
+    def test_grouped_question_covers_full_authorized_rows_beyond_the_preview(self):
+        j = job()
+        j["schema"].update(headerFields=[], lineFields=[field("Made", FIELD_NAME="产地", required=True)])
+        j["draft"]["lines"] = [{} for _ in range(200)]
+        j["draft"]["lines"][50] = {"Made": "0"}
+        j["draft"]["lines"][99] = {"Made": "待核"}
+        out = plan(j)
+        self.assertTrue(out["truncated"])
+        self.assertEqual(out["question"], "第1至50、52至99、101至200行的产地填什么？")
+        self.assertEqual(out["counts"]["missingOrInvalid"], 199)
+        j["draft"]["lines"] = [{} if i % 2 == 0 else {"Made": "原值"} for i in range(200)]
+        self.assertEqual(plan(j)["question"], "有100行没填产地，要填什么？")
+
+    def test_bulk_refuses_scope_changes_and_asks_no_employee_to_resolve_system_mapping(self):
+        j = job()
+        j["schema"].update(headerFields=[], lineFields=[
+            field("Point", FIELD_NAME="作业点", linked=True, inputKind="reference", required=True)])
+        j["draft"]["lines"] = [{}, {}]
+        edits = [dict(group="lines", row=i, field="Point", before=None, value="虚构作业点") for i in (1, 2)]
+        update = dict(j, edits=edits)
+        for patch in [dict(edit=edits[0]), dict(edits=[]), dict(edits=edits * 101),
+                      dict(edits=[dict(edits[0], confirm="YES")]), dict(schemaScope=dict(j["scope"], epoch="new")),
+                      dict(schema=dict(j["schema"], denied=True)), dict(schema=dict(j["schema"], authorized=False))]:
+            with self.assertRaises(ValueError):
+                plan(dict(update, **patch))
+        for linked in (True, False):
+            if not linked:
+                j["schema"]["lineFields"] = [field("Point")]
+                j["draft"]["lines"][1] = {"Unknown": "原始手填"}
+            out = plan(update)
+            self.assertTrue(out["requiresVerification"])
+            self.assertFalse(out["editAccepted"] or out["question"] or out["confirmationValid"])
+            self.assertNotIn("原始手填", str(out))
+            self.assertNotIn("虚构作业点", str(out))
+
     def test_correction_replaces_only_the_selected_visible_cell_and_invalidates_previous_confirmation(self):
         j = job()
         j["schema"].update(acceptLabels=True, headerFields=[field("Dock", FIELD_NAME="库位")],
@@ -417,7 +505,7 @@ class DraftFormTests(unittest.TestCase):
             self.assertEqual(out["missingOrInvalid"][-1]["group"], "lines")
             self.assertNotIn("错误值", str(out))
             self.assertNotIn("示例", str(out))
-            self.assertEqual(out["question"], "第2行的交接库填什么？" if expected[1] else "类别选哪一项？")
+            self.assertEqual(out["question"], "第2至3行的交接库填什么？" if expected[1] else "类别选哪一项？")
         j["draft"]["sections"]["Extra"][1] = {"Ref": "示例库"}
         self.assertEqual(plan(j)["first"]["row"], 3)
 
