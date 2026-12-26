@@ -28,6 +28,69 @@ def job():
 
 
 class DraftFormTests(unittest.TestCase):
+    def test_fill_blanks_only_never_overwrites_zero_pending_or_system_defaults(self):
+        j = job()
+        origin = field("Origin", FIELD_NAME="产地", required=True)
+        j["schema"].update(acceptLabels=True, headerFields=[], lineFields=[origin])
+        j["draft"].update(fieldMode="labels", lines=[{}, {"产地": ""}, {"产地": "0"}])
+        first = dict(group="lines", row=1, field="产地", before=None, value="示例厂")
+        second = dict(first, row=2, before="")
+        j.update(fillBlanksOnly=True, edits=[first, second])
+        self.assertTrue(plan(j)["editAccepted"])
+        self.assertEqual(revise(j)["draft"]["lines"], [{"产地": "示例厂"}, {"产地": "示例厂"}, {"产地": "0"}])
+        for supplied in ("0", "待核", "已填厂名"):
+            j["draft"]["lines"][2]["产地"] = supplied
+            mixed = dict(j, edits=[first, dict(second, row=3, before=supplied)])
+            out = plan(mixed)
+            self.assertFalse(out["editAccepted"] or out["confirmationValid"] or out["question"])
+            self.assertTrue(out["requiresVerification"])
+            self.assertNotIn("示例厂", str(out))
+            self.assertEqual(j["draft"]["lines"][0], {})
+        for mode in (None, False, 1, "true"):
+            with self.assertRaises(ValueError):
+                plan(dict(j, fillBlanksOnly=mode))
+        origin.update(hasDefault=True)
+        self.assertFalse(plan(j)["editAccepted"])
+        del j["fillBlanksOnly"]
+        self.assertTrue(plan(j)["editAccepted"])
+
+    def test_same_caption_never_generates_an_ambiguous_question(self):
+        j = job()
+        fields = [field("From", FIELD_NAME="仓库", inputKind="choice", choices=["虚构库"], required=True),
+                  field("To", FIELD_NAME="仓库", required=True)]
+        j["schema"].update(acceptLabels=True, headerFields=fields)
+        for entry in ({}, {"From": "错误项"}):
+            j["draft"].update(header=entry)
+            out = plan(j)
+            self.assertEqual((out["status"], out["question"]), ("needs_review", ""))
+        j["schema"].update(headerFields=[], lineFields=fields)
+        j["draft"].update(header={}, lines=[{"From": "错误项"}])
+        self.assertEqual(plan(j)["question"], "")
+        edit = dict(group="lines", row=1, field="From", before="错误项", value="另一个错误项")
+        out = plan(dict(j, edit=edit))
+        self.assertTrue(out["requiresVerification"])
+        self.assertFalse(out["question"] or out["editAccepted"])
+        j["draft"].update(fieldMode="labels", lines=[{}])
+        self.assertEqual(plan(j)["question"], "")
+
+    def test_linked_choice_label_needs_server_verification_not_numeric_code(self):
+        j = job()
+        j["schema"].update(headerFields=[field("Type", FIELD_NAME="业务方式", inputKind="choice",
+                                               choices=["普通", "协议"], DATA_TYPE="INT", linked=True)])
+        j["draft"]["header"] = {"Type": "普通"}
+        out = plan(j)
+        self.assertEqual((out["status"], out["question"]), ("draft_only", ""))
+        self.assertEqual(out["verify"][0]["field"], "Type")
+        self.assertNotIn("普通", str(out))
+        j["draft"]["header"]["Type"] = "1"
+        self.assertEqual(plan(j)["first"]["issue"], "核对选项")
+        j["schema"].update(headerFields=[], lineFields=j["schema"]["headerFields"])
+        j["draft"].update(header={}, lines=[{}, {}])
+        j["edits"] = [dict(group="lines", row=n, field="Type", before=None, value="普通") for n in (1, 2)]
+        out = plan(j)
+        self.assertTrue(out["requiresVerification"])
+        self.assertFalse(out["editAccepted"] or out["question"] or out["confirmationValid"])
+
     def test_answer_once_then_correct_only_the_named_rows_in_the_current_section(self):
         j = job()
         area = field("Area", FIELD_NAME="作业区", required=True, inputKind="choice", choices=["东区", "西区"])

@@ -48,6 +48,35 @@ class EmployeeJourneys(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 run(stats, file)
 
+    def test_quarter_comparison_then_chart_requires_explicit_export(self):
+        # “这个季度比上个季度同期呢？把刚才两段画出来。”
+        span = run(script("work-planning", "periods"), "2024-05-31", "这个季度比上个季度同期")
+        prev = span["baseline"]
+        self.assertEqual(prev, dict(start="2024-01-01", end="2024-02-29"))
+        rows = [dict(id=str(i), date="2024-" + day, value=weight, unit="吨", group="实提")
+                for i, (day, weight) in enumerate([("02-29", 6), ("03-10", 9517), ("05-30", 9)])]
+        report = dict(metric="weight", grain="day", groups=["实提"], rows=rows, gaps=[],
+                      start=prev["start"], end=span["end"], dateBasis="SYSTEM_DATE",
+                      comparison=dict(previous=[prev["start"], prev["end"]], current=[span["start"], span["end"]]),
+                      title="实提", kind="bar", scope="测试仓")
+        with tempfile.TemporaryDirectory() as d:
+            src, output = Path(d) / "input.json", Path(d) / "chart.html"
+            src.write_text(json.dumps(report), encoding="utf8")
+            summary = run(script("warehouse-stats", "summarize"), src)
+            self.assertEqual(summary["分组"][0]["增减"], "3")
+            self.assertIn("上期 60 天，本期 61 天", summary["期间说明"])
+            command = [sys.executable, "-B", "-X", "utf8", str(script("warehouse-stats", "render_chart")),
+                       str(src), str(output)]
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertFalse(output.exists())
+            src.write_text(json.dumps(dict(report, canExport=True)), encoding="utf8")
+            subprocess.run(command, capture_output=True, check=True)
+            html = output.read_text(encoding="utf8")
+            for expected in ("系统日期", "增加 3 吨", "50%", "上期 60 天，本期 61 天"):
+                self.assertIn(expected, html)
+            self.assertNotIn("2024-03-10", html)
+            self.assertNotIn(">9517<", html)
+
     def test_overlapping_customer_lines_and_pending_approval(self):
         # "审了就能提吗？" Derive both independent conditions from the same selected stock.
         scope = dict(project="P",account="A",org="O",warehouse="W",owner="C",

@@ -30,6 +30,24 @@ def draft(stage="FORECAST"):
 
 
 class FlowTests(unittest.TestCase):
+    def test_fill_blanks_only_cannot_replace_existing_source_weight(self):
+        data = draft("ENTER")
+        row = data["lines"][0]
+        data["lines"].append(dict(row, rowId="02", sourceBatch="B02", coil="C02"))
+        del row["sourceWeight"]
+        scope = dict(project="P", account="A", org="O", epoch="E")
+        first = dict(rowId="01", field="sourceWeight", before=None, value="0.08")
+        job = dict(scope=scope, schemaScope=dict(scope), draft=data, fillBlanksOnly=True,
+                   schema=dict(status="schema_ready", protocol="FLOW1", stage="ENTER", billType="X"),
+                   edits=[first, dict(first, rowId="02", before="0.21")])
+        result = check(job)
+        self.assertFalse(result["editAccepted"] or result["confirmationValid"])
+        self.assertTrue(result["requiresVerification"])
+        self.assertNotIn("sourceWeight", row)
+        job["edits"] = [first]
+        self.assertTrue(check(job)["editAccepted"])
+        self.assertEqual([r["sourceWeight"] for r in revise(job)["lines"]], ["0.08", "0.21"])
+
     def test_grouped_source_weight_is_separate_from_actual_weight_and_uses_original_row_ids(self):
         data = draft("ENTER")
         data["lines"] = [dict(data["lines"][0], rowId=i, coil="C" + i, sourceBatch="B" + i)

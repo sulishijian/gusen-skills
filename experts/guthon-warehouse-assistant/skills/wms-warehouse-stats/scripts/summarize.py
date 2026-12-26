@@ -51,48 +51,82 @@ def comparison_ranges(report, comparison):
             return (last.year - first.year) * 12 + last.month - first.month + 1
         return 0
 
-    if ((b - a) != (d - c) and not (full_months(a, b) and full_months(a, b) == full_months(c, d))):
-        raise ValueError("请按相同天数或相同数量的完整自然月比较")
+    def matching_cutoff():
+        # Allow e.g. Feb 1–28 vs Mar 1–30, never arbitrary unequal partial ranges.
+        offset = (c.year - a.year) * 12 + c.month - a.month
+        if report["grain"] != "day" or a.day != 1 or c.day != 1 or offset not in (1, 3, 12):
+            return False
+        if offset == 3 and (c.month - 1) % 3:
+            return False
+        if offset == 12 and (c.year != d.year or (
+                c.month != 1 and c.month != d.month and ((c.month - 1) % 3 or d.month - c.month > 2))):
+            return False
+        shift = (d.year - b.year) * 12 + d.month - b.month
+        return shift == offset and b.day == min(d.day, monthrange(b.year, b.month)[1])
+
+    if ((b - a) != (d - c) and not (full_months(a, b) and full_months(a, b) == full_months(c, d))
+            and not matching_cutoff()):
+        raise ValueError("请核对同期截点，或比较相同天数或相同数量的完整自然月")
     return previous, current
 
 
 def changes(labels, values, previous, current):
-    out = {}
-    for title, span in (("上期", previous), ("本期", current)):
-        selected = values[span]
-        if None in selected:
-            out[title + "缺数期间"] = [k for k, v in zip(labels[span], selected) if v is None]
-        else:
-            out[title] = number(sum(selected))
-    if "上期" in out and "本期" in out:
-        start, end = Decimal(out["上期"]), Decimal(out["本期"])
-        out["增减"] = number(end - start)
-        if start > 0:
-            rate = ((end - start) * 100 / start).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            out["变化率"] = (number(rate) if rate else "0") + "%"
-        else:
-            out["说明"] = "基期为零，不计算变化率" if not start else "基期为负，只报增减量"
+    with localcontext() as ctx:
+        ctx.prec = 96
+        out = {}
+        for title, span in (("上期", previous), ("本期", current)):
+            selected = values[span]
+            if None in selected:
+                out[title + "缺数期间"] = [k for k, v in zip(labels[span], selected) if v is None]
+            else:
+                out[title] = number(sum(selected))
+        if "上期" in out and "本期" in out:
+            start, end = Decimal(out["上期"]), Decimal(out["本期"])
+            out["增减"] = number(end - start)
+            if start > 0:
+                rate = ((end - start) * 100 / start).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                out["变化率"] = (number(rate) if rate else "0") + "%"
+            else:
+                out["说明"] = "基期为零，不计算变化率" if not start else "基期为负，只报增减量"
     return out
 
 
-def summarize(report):
+def timelines(report):
+    """Validate the entire source once before restricting totals to the requested windows."""
+    if not isinstance(report, dict) or "points" in report or ("rows" in report) == ("trendPages" in report):
+        raise ValueError("请提供单一的趋势页或授权行来源")
     data = dict(report)
     comparison = data.pop("comparison", None)
     panels = aggregate(data)
     slices = comparison_ranges(data, comparison) if "comparison" in report else None
+    return panels, slices
+
+
+def length_note(comparison):
+    lengths = []
+    for key in ("previous", "current"):
+        start, end = map(calendar_date, comparison[key])
+        lengths.append((end - start).days + 1)
+    if lengths[0] != lengths[1]:
+        return f"上期 {lengths[0]} 天，本期 {lengths[1]} 天，按各期实际天数比较"
+
+
+def summarize(report):
+    panels, slices = timelines(report)
     results = []
-    with localcontext() as ctx:
-        ctx.prec = 96
-        for panel in panels:
-            labels = panel["labels"]
-            for group, values in panel["series"].items():
-                answer = changes(labels, values, *slices) if slices else overview(labels, values)
-                results.append({"业务": group, "单位": panel["unit"], **answer})
+    for panel in panels:
+        labels = panel["labels"]
+        for group, values in panel["series"].items():
+            answer = changes(labels, values, *slices) if slices else overview(labels, values)
+            results.append({"业务": group, "单位": panel["unit"], **answer})
     output = {"分组": results}
-    if data.get("dateBasis") == "SYSTEM_DATE":
+    if report.get("dateBasis") == "SYSTEM_DATE":
         output["日期口径"] = "系统日期"
     if slices:
-        output["对比期间"] = comparison
+        output["对比期间"] = report["comparison"]
+        note = length_note(report["comparison"])
+        if note:
+            output["期间说明"] = note
     return output
 
 

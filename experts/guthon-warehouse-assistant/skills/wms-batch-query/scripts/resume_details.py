@@ -13,9 +13,7 @@ ERRORS = {"E_PERMISSION_DENIED": "无权", "E_BILL_NOT_UNIQUE": "同号待选",
 
 
 def checked(item, scope, **options):
-    check_access(item, detail=True, **options)
-    if item.get("scope", scope) != scope or any(item.get(k, v) != v for k, v in scope.items()):
-        raise ValueError("回包身份或权限范围变化")
+    check_access(item, detail=True, identity={"scope": scope, **scope}, **options)
 
 
 def record(result, request, job, size, scope):
@@ -34,7 +32,8 @@ def record(result, request, job, size, scope):
                 {"bill", "items", "pagination", "coverage", "candidates"} & result.keys()):
             job["retried"].add(page)
             return
-        job["status"] = ERRORS.get(code, "待核")
+        # A later miss contradicts the verified first page. Never turn it into an absent bill.
+        job["status"] = "待核" if job["done"] else ERRORS.get(code, "待核")
         return
 
     checked(result, scope)

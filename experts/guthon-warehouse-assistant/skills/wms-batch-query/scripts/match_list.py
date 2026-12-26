@@ -6,13 +6,29 @@ from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 
-from plan_batch import strict_json
+from plan_batch import permission_layers, strict_json
 
 
-def check_access(item, *, row=False, partial=False, detail=False):
+def check_identity(item, identity):
+    """Bind explicit identity fields across pages, rows and nested permission layers."""
+    scope = item.get("scope", {})
+    if "scope" in item and (not isinstance(scope, dict) or identity.setdefault("scope", scope) != scope):
+        raise ValueError("回包权限范围变化")
+    for source in (scope, item):
+        for key in ("project", "account", "org", "epoch"):
+            if key in source:
+                value = source[key]
+                if (not isinstance(value, str) or not value or value != value.strip()
+                        or identity.setdefault(key, value) != value):
+                    raise ValueError("回包身份或权限范围变化")
+
+
+def check_access(item, *, row=False, partial=False, detail=False, identity=None):
     """Reject explicit denials before using any cached fields or duplicate rows."""
     if not isinstance(item, dict):
         raise ValueError("单据回包格式错误")
+    if identity is not None:
+        check_identity(item, identity)
     flags = ("canView", "canViewHeader", "allowed", "authorized", "permitted", "queryable", "verified", "success")
     access = str(item.get("access", "detail")).strip().lower()
     header_only = access == "header" or any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))
@@ -24,16 +40,17 @@ def check_access(item, *, row=False, partial=False, detail=False):
             or item.get("code", "OK") not in success or (not row and status not in success)
             or status in ("ERROR", "FAILED", "DENIED", "FORBIDDEN", "UNAUTHORIZED", "E_PERMISSION_DENIED",
                           "PERMISSION_DENIED", "401", "403", "无权限", "无权")
-            or (not partial and (incomplete(item) or item.get("queriedTypes") != item.get("visibleTypes")))):
+            or (not partial and incomplete(item))):
         raise ValueError("单据可见范围或回包状态未核实，停止该范围")
     for layer in ("coverage", "permissions"):
         if layer in item:
-            header_only |= check_access(item[layer], detail=detail, partial=partial)
+            header_only |= check_access(item[layer], detail=detail, partial=partial, identity=identity)
     return header_only
 
 
 def incomplete(item):
     return (item.get("complete", True) is not True or item.get("partial") or item.get("truncated")
+            or item.get("queriedTypes") != item.get("visibleTypes")
             or item.get("unavailableTypes", []) != [] or str(item.get("status", "")).upper() == "PARTIAL"
             or item.get("code") == "PARTIAL")
 
@@ -110,14 +127,16 @@ def match_list(data):
     scope = None
     counts = None
     headers = set()
+    identity = {}
+    header_only = False
     for page in pages:
-        header_only = check_access(page, partial=True)
+        header_only |= check_access(page, partial=True, identity=identity)
         if page.get("code") not in ("OK", "PARTIAL") or page.get("mode") != mode:
             raise ValueError("清单未成功，按原返回原因处理；权限拒绝时停止该范围")
         coverage = page.get("coverage", {})
         if not isinstance(coverage, dict):
             raise ValueError("清单未返回有效的覆盖信息")
-        if incomplete(page) or incomplete(coverage):
+        if any(incomplete(layer) for layer in permission_layers(page)):
             blocks.add("数据覆盖不完整")
         # A partial response can hide restricted types entirely, even when unavailableTypes is empty.
         current = (coverage.get("visibleTypes"), coverage.get("queriedTypes"))
@@ -132,7 +151,7 @@ def match_list(data):
         if (dimensions or "appliedFilters" in page) and page.get("appliedFilters") != filters:
             raise ValueError("清单回传的筛选范围不一致或缺失")
         paging = page["pagination"]
-        header_only |= check_access(paging)
+        header_only |= check_access(paging, identity=identity)
         number = integer(paging["pageNo"], 1)
         size = integer(paging["pageSize"], 1)
         count = integer(paging["totalCount"], 0)
@@ -142,7 +161,7 @@ def match_list(data):
         if not isinstance(rows, list):
             raise ValueError("单头列表格式无效")
         for row in rows:
-            if check_access(row, row=True) or header_only:
+            if check_access(row, row=True, identity=identity):
                 headers.add(row["BILL_CODE"])
         basis = None if many else page.get("dateBasis")
         if not many:
@@ -211,7 +230,7 @@ def match_list(data):
         "清单取齐": complete, "日期口径": basis, "待核原因": sorted(blocks),
         "缺页数": missing, "下一组页码": next_pages, "每页条数": size,
         "逐行": [{"原序号": i, "单号": code, "状态": statuses[code], "页码与行号": hits[code].copy(),
-                 **({"仅单头": True} if code in headers else {})}
+                 **({"仅单头": True} if code in headers or (header_only and hits[code]) else {})}
                for i, code in enumerate(codes, 1)],
     }
 

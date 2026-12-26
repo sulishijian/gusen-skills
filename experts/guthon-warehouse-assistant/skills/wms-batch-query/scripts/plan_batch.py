@@ -24,6 +24,16 @@ def positive(value, name, maximum=None):
     return number
 
 
+def permission_layers(item):
+    """Check every supplied restriction, including nested coverage permissions."""
+    if not isinstance(item, dict):
+        raise ValueError("权限或覆盖信息无效")
+    yield item
+    for field in ("coverage", "permissions"):
+        if field in item:
+            yield from permission_layers(item[field])
+
+
 def bill_requests(data):
     codes = data["billCodes"]
     operation = data.get("operation", "FIND")
@@ -87,7 +97,7 @@ def check_item(item, default_size, cap, page_limit):
     filters = item.get("filters", {})
     if not isinstance(page, str) or not page or page.strip() != page or not isinstance(filters, dict):
         raise ValueError("每项须指定页面，filters 须为对象")
-    for layer in (cap, cap.get("permissions", {})):
+    for layer in permission_layers(cap):
         access = str(layer.get("access", "DETAIL")).upper()
         summary = access == "SUMMARY" or layer.get("summaryOnly", False) is not False
         if ((summary and operation not in ("SUM", "TREND"))
@@ -128,10 +138,9 @@ def prepare(data):
     cap = data.get("batch")
     if not isinstance(cap, dict) or cap.get("pageId") != "BATCH" or cap.get("operation") != "BATCH":
         raise ValueError("当前连接未声明兼容的 BATCH")
-    for layer in (cap, cap.get("permissions", {})):
-        if (not isinstance(layer, dict)
-                or any(layer.get(k, True) is not True for k in
-                       ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
+    for layer in permission_layers(cap):
+        if (any(layer.get(k, True) is not True for k in
+                ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
                 or layer.get("code", "OK") not in ("OK", "SUCCESS")
                 or layer.get("denied") or layer.get("error")
                 or str(layer.get("status", "OK")).upper() not in ("OK", "SUCCESS")
@@ -142,11 +151,21 @@ def prepare(data):
     page_limit = min(100, positive(cap.get("maxPageSize", 100), "maxPageSize"))
     text_limit = min(96000, positive(cap.get("maxFilterLength", 96000), "maxFilterLength"))
     default_size = positive(cap.get("defaultPageSize", 10), "defaultPageSize", page_limit)
-    if "billCodes" in data:
+    sources = {}
+    by_code = "billCodes" in data
+    if by_code:
         allowed = {"batch", "billCodes", "billtypeCode", "operation"}
         if data.keys() - allowed:
             raise ValueError("按单号组批有额外条件，请改用 requests 保留完整筛选")
-        requests = bill_requests(data)
+        # All other criteria are shared. Validate and serialize each exact code only once.
+        codes = data["billCodes"]
+        if not isinstance(codes, list):
+            raise ValueError("billCodes 要求单号数组")
+        for position, code in enumerate(codes, 1):
+            if not isinstance(code, str):
+                raise ValueError("请用字符串提供完整单号")
+            sources.setdefault(code, []).append(position)
+        requests = bill_requests({**data, "billCodes": list(sources)})
     else:
         if data.keys() != {"batch", "requests"}:
             raise ValueError("请提供 batch 和 requests")
@@ -160,13 +179,13 @@ def prepare(data):
     wrapper_size = len('{"requests":[]}')
     chars = wrapper_size
     offset = 0
-    sources = {}
     for position, item in enumerate(requests, 1):
         cost, key = check_item(item, default_size, cap, page_limit)
-        if key in sources:
-            sources[key].append(position)
-            continue
-        sources[key] = [position]
+        if not by_code:
+            if key in sources:
+                sources[key].append(position)
+                continue
+            sources[key] = [position]
         encoded = compact(item)
         # GSS checks Java string length in UTF-16 code units, including JSON punctuation.
         length = utf16_length(encoded)
@@ -184,7 +203,7 @@ def prepare(data):
     batches.append(arguments(offset, current))
     # A later input can refer back to an earlier batch. Map only after planning
     # and keep the legacy output unchanged when every request is unique.
-    if len(sources) < len(requests):
+    if len(sources) < len(data["billCodes"] if by_code else requests):
         indices = list(sources.values())
         stop = len(indices)
         for batch in reversed(batches):
