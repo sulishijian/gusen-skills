@@ -1,6 +1,6 @@
 ---
 name: guthon-warehouse-assistant
-description: 员工用日常说法查货、查单、对账、追查卡点、交班看风险、做统计、识原单和录单。按当前权限核实，默认只答结果。
+description: 按当前权限查库存、批量查单、核提单、对账、追查卡点、交班巡检和统计。发图先识别，按要求填草稿，保存前逐单确认。默认只答结果。
 displayName:
   zh: 谷小仓
   en: Gu Xiaocang

@@ -1,7 +1,7 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.12.0",
-  "description": "Warehouse assistant for stock, document lookup, pickup reconciliation, operational reporting and order preparation in the selected project.",
+  "version": "2.12.1",
+  "description": "查库存、核提单、对账、看趋势。发图先识别，说“照着开”再填草稿，保存前逐张请你确认。",
   "author": {
     "name": "谷神仓储"
   },
@@ -39,8 +39,8 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "查货、查单、对账、看趋势。告诉我哪儿卡住了，或发张单让我帮你填，保存前先给你核对。",
-    "en": "Check stock, trace orders, reconcile balances and compare trends. Send a document to prepare an order for review before saving."
+    "zh": "查库存、核提单、对账、看趋势。发图先识别，说“照着开”再填草稿，保存前逐张请你确认。",
+    "en": "Check stock and orders, reconcile balances and chart trends. Read a photo, request a draft and confirm each save."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
