@@ -12,6 +12,67 @@ from check_pickup import verify_pickup
 match = runpy.run_path(str(ROOT / "skills/wms-pickup-stock-check/scripts/check_capacity.py"))["reconcile"]
 
 
+class SelectedStock(unittest.TestCase):
+    def setUp(self):
+        self.data = dict(lines=[], rows=[], stockType="明细发货",
+                         scope=dict(project="P", account="A", member="M", department="D", role="R"))
+        for i, key in enumerate(("A", "A", "B", "C"), 1):
+            self.data["lines"].append(dict(rowId=str(i), stockKey=key, quantity="2", quantityUnit="件",
+                                           weight="5", weightUnit="吨"))
+            stock = dict(STOCK_KEY=key, GOODS_SUPPLYNUM="3", GOODS_SUPPLYWEIGHT="9",
+                         PARTSNAME_NUMUNIT="件", PARTSNAME_WEIGHTUNIT="t",
+                         DATA_TIMESTAMP="T1", GOODS_QUALITYFLAG=0)
+            self.data["rows"].append(dict(rowId=str(i), status="matched", stock=stock))
+
+    def test_scope_restrictions_override_successful_rows(self):
+        for flag in (dict(access="summary"), dict(permissions=dict(canViewDetail=False)),
+                     dict(authorized=False), dict(current=False), dict(coverage=dict(complete=False))):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                match(dict(self.data, scope=dict(self.data["scope"], **flag)))
+
+    def test_candidate_page_number_is_not_a_scope_expiration(self):
+        self.data["scope"]["current"] = True
+        self.data["rows"][2] = dict(rowId="3", status="multiple", pagination=dict(current=2, hasMore=True))
+        result = match(self.data)
+        self.assertEqual(result["待核行"], {"3": "multiple"})
+        self.assertEqual([r["库存标识"] for r in result["已匹配行复算"]], ["A", "C"])
+
+    def test_insufficient_snapshot_must_agree_before_using_any_shared_balance(self):
+        row = self.data["rows"][1]
+        row["status"] = "insufficient"
+        self.assertEqual(match(self.data)["缺口清单"],
+                         [{"原行":["1", "2"], "缺口":{"数量":"1 件", "重量":"1 吨"}, "口径":"含待核行试算"}])
+        for conflict in (dict(DATA_TIMESTAMP="T2"), dict(GOODS_SUPPLYNUM="4"),
+                         dict(PARTSNAME_WEIGHTUNIT="kg"), dict(GOODS_QUALITYFLAG=1)):
+            with self.subTest(conflict=conflict):
+                data = deepcopy(self.data)
+                data["rows"][1]["stock"].update(conflict)
+                result = match(data)
+                self.assertEqual(set(result["待核行"]), {"1", "2"})
+                self.assertEqual([r["库存标识"] for r in result["已匹配行复算"]], ["B", "C"])
+                self.assertFalse(result["缺口清单"])
+
+    def test_insufficient_old_batch_after_switch_invalidates_both_batches(self):
+        self.data["lines"][1]["stockKey"] = "B"
+        self.data["rows"][1]["status"] = "insufficient"
+        result = match(self.data)
+        self.assertEqual(set(result["待核行"]), {"1", "2", "3"})
+        self.assertEqual([r["库存标识"] for r in result["已匹配行复算"]], ["C"])
+
+    def test_explicit_coil_across_two_stocks_even_when_counted_as_pieces(self):
+        for i in (2, 3):
+            self.data["lines"][i].update(coil="001", quantity="1")
+            self.data["rows"][i]["stock"]["GOODS_CODESTR2"] = "001"
+        self.assertEqual(set(match(self.data)["待核行"]), {"3", "4"})
+
+    def test_weight_only_line_rejects_conflicting_explicit_count_unit(self):
+        line = self.data["lines"][2]
+        line.update(quantity="0", quantityUnit="卷")
+        self.assertIn("计数单位", match(self.data)["待核原因"]["3"])
+        del line["quantityUnit"]
+        self.assertNotIn("3", match(self.data)["待核行"])
+
+
 class Pickup(unittest.TestCase):
     def test_nested_downgrade_rejects_pickup_and_available_stock(self):
         for field in ("permissions", "coverage", "pagination"):

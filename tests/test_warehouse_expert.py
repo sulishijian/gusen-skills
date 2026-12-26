@@ -13,6 +13,7 @@ from aggregate import aggregate
 from check_capacity import reconcile
 from match_list import match_list
 from plan_batch import prepare
+from resume_details import resume_details
 from split_material import parse, read_terms
 
 
@@ -44,6 +45,22 @@ class ExpertTests(unittest.TestCase):
         self.assertEqual(match_list(self.data)["逐行"][0]["状态"], "同号待选")
         self.data["pages"][1]["code"] = "PARTIAL"
         self.assertFalse(match_list(self.data)["清单取齐"])
+
+    def test_late_header_limit_covers_earlier_hits_and_rejects_mixed_identity(self):
+        first, last = self.data["pages"][0], page(2, ["003"])
+        self.data["pages"].append(last)
+        first["scope"] = {"account": "A", "epoch": "v1"}
+        last["permissions"] = {"coverage": {"access": "HEADER"}}
+        report = match_list(self.data)
+        self.assertTrue(report["清单取齐"])
+        self.assertTrue(all(hit["仅单头"] for hit in report["逐行"][:3]))
+        for gap in ({"complete": False}, {"queriedTypes": 1, "visibleTypes": 2}):
+            last["permissions"] = {"coverage": gap}
+            self.assertFalse(match_list(self.data)["清单取齐"])
+        for change in ({"account": "B"}, {"epoch": "v2"}, {"scope": {"account": "B", "epoch": "v1"}}):
+            last["permissions"] = {"coverage": change}
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                match_list(self.data)
 
     def test_drift_and_denial(self):
         for invalid in (page(2, ["003", "004"], total=4), page(2, []), {"code": "E_PERMISSION_DENIED"}):
@@ -98,6 +115,48 @@ class ExpertTests(unittest.TestCase):
         self.assertEqual([len(json.loads(x["arguments"]["filters"])["requests"]) for x in plan], [50, 1])
         self.assertEqual([p["offset"] for p in plan], [0, 50])
         self.assertTrue(all(p.keys() == {"offset", "arguments"} for p in plan))
+
+    def test_batch_large_duplicate_list_and_nested_limits(self):
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50, "maxTotalPageSize": 1000}
+        codes = [f"{n:04d}" for n in range(50)]
+        query = {"batch": cap, "operation": "DETAIL", "billCodes": codes * 100}
+        batch, = prepare(query)
+        rows = json.loads(batch["arguments"]["filters"])["requests"]
+        self.assertEqual([row["filters"]["billCode"] for row in rows], codes)
+        self.assertEqual(batch["sourceIndices"][-1], list(range(50, 5001, 50)))
+        for restriction in ({"coverage": {"denied": True}},
+                            {"permissions": {"permissions": {"canViewDetail": False}}},
+                            {"permissions": {"coverage": {"access": "HEADER"}}}):
+            with self.subTest(restriction=restriction), self.assertRaises(ValueError):
+                prepare({**query, "batch": {**cap, **restriction}})
+        for invalid in (1, None, ["0001"], " 0001"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                prepare({**query, "billCodes": [*codes, invalid]})
+
+    def test_detail_resume_conflict_never_becomes_missing_or_retried(self):
+        scope = {"project": "P", "org": "W", "account": "A", "epoch": "v1"}
+        cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50, "maxTotalPageSize": 1000,
+               "defaultPageSize": 1}
+        query = {"batch": cap, "billCodes": ["001", "001"], "operation": "DETAIL"}
+
+        def turn(result):
+            return {"scope": scope, "responses": [{"mode": "BATCH", "code": "PARTIAL",
+                                                  "items": [{"index": 1, "result": result}]}]}
+
+        first = {"code": "OK", "mode": "DETAIL", "items": [{"DETAIL_ID": "1"}],
+                 "bill": {"BILL_TYPE_CODE": "T", "BILL_CODE": "001"},
+                 "pagination": {"pageNo": 1, "pageSize": 1, "totalCount": 2}}
+        missing = {"code": "E_BILL_NOT_FOUND", "status": "error"}
+        data = {"scope": scope, "query": query}
+        self.assertEqual(resume_details(dict(data, rounds=[turn(missing)]))["按不同单号统计"],
+                         {"本范围未命中": 1})
+        failed = {"code": "E_BATCH_ITEM_FAILED", "status": "error", "permissions": {"account": "B"}}
+        changed = {**first, "coverage": {"scope": {**scope, "epoch": "new"}}}
+        for rounds in ([turn(first), turn(missing)], [turn(changed)], [turn(failed)]):
+            report = resume_details(dict(data, rounds=rounds))
+            self.assertEqual(report["续查"], [])
+            self.assertEqual(report["按不同单号统计"], {"待核": 1})
+            self.assertEqual(report["逐行"], [{"原序号": i, "状态": "待核"} for i in (1, 2)])
 
     def test_batch_duplicate_details_restore_global_positions(self):
         cap = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 2, "maxTotalPageSize": 1000}

@@ -6,8 +6,8 @@ from decimal import Decimal
 from html import escape
 from pathlib import Path
 
-from aggregate import aggregate, check_source, load_report
-from summarize import overview
+from aggregate import check_source, load_report
+from summarize import changes, length_note, overview, timelines
 
 
 def single_series(report):
@@ -130,7 +130,7 @@ def draw(panel, kind, grain=None):
     for label, entries in zip(labels, zip(*series.values())):
         cells = "".join(f"<td>{v}</td>" if v is not None else '<td class="gap">缺数</td>' for v in entries)
         rows.append(f"<tr><th>{escape(label)}</th>{cells}</tr>")
-    highlights = []
+    highlights = list(panel.get("notes", []))
     if grain:
         totals = []
         for group, entries in series.items():
@@ -174,14 +174,57 @@ def check_export(item):
             check_export(item[key])
 
 
+def comparison_panel(panel, slices, windows):
+    """Never plot or include intermediate dates in either of the two totals."""
+    labels = []
+    for key in ("previous", "current"):
+        start, end = windows[key]
+        labels.append(start if start == end else f"{start} 至 {end}")
+    series, notes = {}, []
+    for group, values in panel["series"].items():
+        result = changes(panel["labels"], values, *slices)
+        series[group] = [Decimal(result[k]) if k in result else None for k in ("上期", "本期")]
+        if "增减" in result:
+            delta = Decimal(result["增减"])
+            text = "持平"
+            if delta:
+                action = "增加" if delta > 0 else "减少"
+                text = f"{action} {delta.copy_abs()} {panel['unit']}"
+            if "变化率" in result:
+                text += f'，变化率 {result["变化率"]}'
+            if "说明" in result:
+                text += "，" + result["说明"]
+        else:
+            text = "数据不全，暂不计算增减"
+        notes.append(f"<li><strong>{escape(group)}</strong>　{escape(text)}</li>")
+    return {"unit": panel["unit"], "labels": labels, "series": series, "notes": notes}
+
+
 def render(report):
     check_source(report)
     check_export(report)
+    if not any(src.get(key) is True for src in (report, report.get("permissions", {}))
+               for key in ("canExport", "exportAllowed")):
+        raise ValueError("须先核实当前范围的导出权限")
     if report["kind"] not in ("bar", "line") or len({"rows", "points", "trendPages"} & report.keys()) != 1:
         raise ValueError("请选择 bar 或 line，提供 rows、points 或 trendPages 其中一种")
-    by_date = "points" not in report
-    panels = aggregate(report) if by_date else [single_series(report)]
-    charts = "".join(draw(panel, report["kind"], report["grain"] if by_date else None) for panel in panels)
+    grain = None
+    intro = ""
+    if "points" in report:
+        if "comparison" in report:
+            raise ValueError("对比需要带日期口径的统计来源")
+        panels = [single_series(report)]
+    else:
+        panels, slices = timelines(report)
+        if slices:
+            windows = report["comparison"]
+            panels = [comparison_panel(panel, slices, windows) for panel in panels]
+            intro = "<p>" + escape(length_note(windows) or "按上期、本期顺序显示") + "</p>"
+        else:
+            grain = report["grain"]
+    if report.get("dateBasis") == "SYSTEM_DATE":
+        intro = "<p>按系统日期统计</p>" + intro
+    charts = intro + "".join(draw(panel, report["kind"], grain) for panel in panels)
     missing = any(None in group for panel in panels for group in panel["series"].values())
     note = '<p class="gap">部分覆盖，缺数见下表。缺数期间不计为零。</p>' if missing else ""
     return (f'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{escape(report["title"])}</title>'

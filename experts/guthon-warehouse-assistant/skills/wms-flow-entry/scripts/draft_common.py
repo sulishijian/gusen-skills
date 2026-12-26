@@ -47,6 +47,9 @@ def blank_question(numbers, label, prefix=""):
 def take_edits(job, keys, limit):
     """A transaction has one column and explicit targets. No selectors or implicit fill."""
     base = dict(job)
+    fill_only = "fillBlanksOnly" in base
+    if fill_only and base.pop("fillBlanksOnly") is not True:
+        raise ValueError("仅补空项标记无效")
     if ("edit" in base) == ("edits" in base):
         raise ValueError("请提供一组明确的修改")
     edits = [base.pop("edit")] if "edit" in base else base.pop("edits")
@@ -56,10 +59,10 @@ def take_edits(job, keys, limit):
     first = edits[0]
     if any(e["field"] != first["field"] or e.get("group") != first.get("group") for e in edits):
         raise Clarify("要统一修改哪个明细区的哪一项？")
-    return base, edits
+    return base, edits, fill_only
 
 
-def replace_cells(rows, indices, edits, allowed):
+def replace_cells(rows, indices, edits, allowed, fill_only=False):
     """Return only a complete private copy. A missing key is distinct from a blank value."""
     name = edits[0]["field"]
     if not isinstance(name, str) or name not in allowed:
@@ -74,6 +77,9 @@ def replace_cells(rows, indices, edits, allowed):
         if ((name not in rows[index] and before is not None)
                 or (name in rows[index] and (not isinstance(before, str) or rows[index][name] != before))):
             raise Clarify("这项内容已经变化，要以哪一份草稿为准？")
+        # An exact old value proves freshness, not permission to overwrite it.
+        if fill_only and before is not None and before.strip():
+            raise Verify("本次只补空项，目标中有已填或待核内容，未修改草稿，未保存。")
         if not isinstance(value, str) or missing(value) or value.strip() != value or "\0" in value:
             raise Clarify("这项需要改成什么值？")
         updated[index] = {**rows[index], name: value}

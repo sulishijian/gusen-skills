@@ -89,7 +89,8 @@ def demand(line, stock, data, unit=None):
     if weight == 0 or (unit or weight_unit(stock.get("PARTSNAME_WEIGHTUNIT"))) != weight_unit(line.get("weightUnit")):
         raise ValueError("重量或单位待核实")
     count_unit = stock.get("PARTSNAME_NUMUNIT")
-    if quantity and (not isinstance(count_unit, str) or not count_unit.strip() or count_unit != line.get("quantityUnit")):
+    if (quantity or line.get("quantityUnit")) and (
+            not isinstance(count_unit, str) or not count_unit.strip() or count_unit != line.get("quantityUnit")):
         raise ValueError("计数单位待核实")
     if count_unit == "卷" and quantity != quantity.to_integral_value():
         raise ValueError("请核对整卷数量")
@@ -117,14 +118,9 @@ def balance(stock):
             tuple(stock_value(field, stock.get(column)) for field, column in MATERIAL_FIELDS.items()))
 
 
-def estimate_shortfall(related, lines, rows, data, stock, used_num, used_weight):
-    # insufficient 通常不带库存余额。只按本次已选同一库存的基数试算。
-    base = balance(stock)
+def estimate_shortfall(related, lines, data, stock, base, used_num, used_weight):
+    # insufficient 通常不带库存余额。只按本次已选且核对过的库存基数试算。
     for i in related:
-        other = rows[i].get("stock")
-        if other is not None:
-            if not isinstance(other, dict) or other.get("STOCK_KEY") != stock["STOCK_KEY"] or balance(other) != base:
-                raise ValueError("待核行库存或快照不一致")
         num, mass = demand(lines[i], stock, data, base[3])
         used_num += num
         used_weight += mass
@@ -155,7 +151,7 @@ def check_access(item, scope, *, nested=False, candidates=False):
             or any(item.get(key, True) is not True for key in flags)
             or any(item.get(key) for key in ("partial", "denied", "error", "truncated", "summaryOnly"))
             or item.get("access", "detail") not in ("DETAIL", "detail") or item.get("scope", scope) != scope
-            or any(item.get(k, v) != v for k, v in scope.items())):
+            or any(item.get(k, v) != v for k, v in scope.items() if not (candidates and k == "current"))):
         raise ValueError("明细权限、取数范围或返回状态已变化，请重新核对")
 
 
@@ -170,27 +166,29 @@ def check_groups(lines, rows, data, scope):
         row = rows.get(row_id, {})
         check_access(line, scope)
         check_access(row, scope)
-        if row.get("stock") is not None:
-            check_access(row["stock"], scope)
+        stock = row.get("stock")
+        if stock is not None:
+            check_access(stock, scope)
         status = row.get("status")
-        stock = row.get("stock") if status == "matched" else None
         actual = stock.get("STOCK_KEY") if isinstance(stock, dict) else None
-        key = line.get("stockKey", actual)
+        key = line.get("stockKey", actual if status == "matched" else None)
         if isinstance(key, str) and key.strip():
             by_stock.setdefault(key, []).append(row_id)
-        if status != "matched":
-            pending[row_id] = status if isinstance(status, str) and status in REASONS else (
-                "未返回" if not row else "本行结果待核")
-        elif not isinstance(actual, str) or not actual or actual.strip() != actual or key != actual:
+        selected = status == "matched" or (status == "insufficient" and key and stock is not None)
+        if selected and (not isinstance(actual, str) or not actual or actual.strip() != actual or key != actual):
             # A changed selection and its previous stock can both have stale shared balances.
             stale.update(k for k in (key, actual) if isinstance(k, str))
             pending[row_id] = "库存标识缺失或与选批不一致，请重新匹配"
+        elif status != "matched":
+            pending[row_id] = status if isinstance(status, str) and status in REASONS else (
+                "未返回" if not row else "本行结果待核")
         elif key in excluded:
             pending[row_id] = "already_in_draft"
         else:
             groups.setdefault(key, stock)
             coil = stock.get("GOODS_CODESTR2")
-            if isinstance(coil, str) and coil.strip() and stock.get("PARTSNAME_NUMUNIT") == "卷":
+            if isinstance(coil, str) and coil.strip() and (
+                    stock.get("PARTSNAME_NUMUNIT") == "卷" or line.get("coil") == coil):
                 same_coil[coil].add(key)
     for key in stale:
         for i in by_stock.get(key, ()):
@@ -211,8 +209,9 @@ def reconcile(data):
 
 def _reconcile(data):
     scope = data.get("scope", {})
-    if not isinstance(scope, dict):
+    if not isinstance(scope, dict) or scope.get("current", True) is not True:
         raise ValueError("请核实当前范围")
+    check_access(scope, scope)
     check_access(data, scope)
     if data.get("status", "OK") not in ("OK", "SUCCESS", "ok", "success", "stock_matched"):
         raise ValueError("匹配结果未核实或尚未取齐，请重新核对")
@@ -231,14 +230,19 @@ def _reconcile(data):
         if not ids:
             continue
         try:
-            if len(ids) == 1:
+            if len(all_ids) == 1:
                 base = availability(stock)
             else:
                 base = balance(stock)
-                if any(balance(rows[i]["stock"]) != base for i in ids[1:]):
-                    raise ValueError("同一库存基数、口径或时点不同，请整组重新匹配")
+                # A conflicting insufficient snapshot invalidates the matched subtotal too.
+                for i in all_ids:
+                    if i in pending and pending[i] != "insufficient":
+                        continue
+                    other = rows[i].get("stock")
+                    if other is not None and other is not stock and balance(other) != base:
+                        raise ValueError("同一库存基数、口径或时点不同，请整组重新匹配")
         except ValueError as error:
-            pending.update({i: str(error) for i in ids})
+            pending.update({i: str(error) for i in all_ids})
             continue
         quantity, weight, count_unit, unit = base[:4]
         matched = []
@@ -266,7 +270,7 @@ def _reconcile(data):
         if related and all(pending[i] == "insufficient" for i in related):
             try:
                 result["含待核行的缺口试算"] = estimate_shortfall(
-                    related, lines, rows, data, stock, used_num, used_weight)
+                    related, lines, data, stock, base, used_num, used_weight)
             except ValueError as error:
                 result["缺口待核原因"] = str(error)
         # A shared deficit belongs to the whole selected batch, never to an arbitrary last row.

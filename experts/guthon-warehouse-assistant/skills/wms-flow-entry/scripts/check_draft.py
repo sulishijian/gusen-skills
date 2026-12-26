@@ -224,7 +224,7 @@ class Draft:
 
 def checked_edit(job):
     """Correct one column of existing FLOW1 lines, never a source or row identity."""
-    base, edits = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
+    base, edits, fill_only = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
     if set(base) != {"scope", "schemaScope", "schema", "draft"} or not shared["same_scope"](base):
         raise ValueError("请重新核对本次草稿范围")
     schema, data = base["schema"], base["draft"]
@@ -245,7 +245,7 @@ def checked_edit(job):
         raise shared["Clarify"]("要改原单第几页的哪一行？")
     positions = [by_id[e["rowId"]] for e in edits]
     allowed = contract(data["stage"])[1][1] - {"rowId", "sourceBatch"}
-    lines = shared["replace_cells"](data["lines"], positions, edits, allowed)
+    lines = shared["replace_cells"](data["lines"], positions, edits, allowed, fill_only)
     candidate = dict(data, lines=lines)
     key = edits[0]["field"]
     touched = {i + 1 for i in positions}

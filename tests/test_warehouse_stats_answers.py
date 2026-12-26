@@ -55,6 +55,60 @@ class EmployeeStatistics(unittest.TestCase):
         answer, = summarize({**self.report, **add})["分组"]
         return answer
 
+    def test_comparison_excludes_intermediate_dates_and_never_combines_totals(self):
+        report = dict(self.report, comparison=self.periods)
+        chart = render(report)
+        self.assertIn("减少 2 张", chart)
+        self.assertIn("变化率 -50%", chart)
+        self.assertNotIn("2026-12-02", chart)
+        self.assertNotIn("期间合计", chart)
+        self.assertNotIn("合计 6 张", chart)
+        self.assertEqual(summarize(report)["分组"][0]["增减"], "-2")
+        with self.assertRaises(ValueError):
+            render(dict(report, comparison=dict(previous=self.periods["current"], current=self.periods["previous"])))
+
+    def test_partial_month_dates_and_independent_gaps(self):
+        prev = ["2025-02-01", "2025-02-28"]
+        curr = ["2025-03-01", "2025-03-30"]
+        report = dict(kind="bar", title="实提", scope="东库", metric="weight", grain="day",
+                      start=prev[0], end=curr[1], groups=["实提"], permissions=dict(canExport=True),
+                      comparison=dict(previous=prev, current=curr), gaps=[],
+                      rows=[dict(id=str(i), group="实提", unit="吨", value=v, date=d)
+                            for i, (d, v) in enumerate([(prev[0], "5"), ("2025-02-20", "913"), (curr[0], "8")])])
+        self.assertIn("上期 28 天，本期 30 天", summarize(report)["期间说明"])
+        self.assertIn("上期 28 天，本期 30 天", render(report))
+        with self.assertRaises(ValueError):
+            summarize(dict(report, comparison=dict(previous=prev, current=[curr[0], "2025-03-16"])))
+        report["comparison"] = dict(previous=prev[:1]*2, current=curr[:1]*2)
+        chart = render(report)
+        self.assertIn("增加 3 吨", chart)
+        self.assertNotIn("913", chart)
+        self.assertNotIn("2025-02-20", chart)
+        report["gaps"] = [dict(start=curr[0], end=curr[0])]
+        chart = render(report)
+        self.assertIn("暂不计算增减", chart)
+        self.assertNotIn("变化率", chart)
+        self.assertIn("缺数", chart)
+        answer = summarize(report)["分组"][0]
+        self.assertEqual(answer["上期"], "5")
+        self.assertNotIn("增减", answer)
+
+    def test_export_needs_explicit_current_authority(self):
+        report = {k:v for k,v in self.report.items() if k not in ("canExport", "exportAllowed")}
+        for claims in ({}, {"canExport":1}, {"canExport":"true"}, {"authorized":True},
+                       {"canExport":True, "permissions":{"canExport":False}}):
+            self.assertEqual(summarize(dict(report, **claims))["分组"][0]["合计"], "6")
+            with self.assertRaises(ValueError):
+                render(dict(report, **claims))
+        self.assertIn("合计 6 张", render(dict(report, permissions={"exportAllowed":True})))
+        with self.assertRaises(ValueError):
+            render(dict(self.report, rows=[]))
+        with self.assertRaises(ValueError):
+            summarize(dict(self.report, rows=[]))
+        with self.assertRaises(ValueError):
+            render(dict(kind="bar", title="单据", scope="本库", unit="张",
+                        points=[["入库", 3]], canExport=True, comparison=self.periods))
+
     def test_sparse_trend_answers_and_chart_share_ties(self):
         self.assertEqual(self.answer(), {"单位": "张", "业务": "入库", "合计": "6", "峰值": "4", "最高期": ["2026-12-01"]})
         self.page["items"][1]["BILL_COUNT"] = 4
@@ -112,7 +166,7 @@ class EmployeeStatistics(unittest.TestCase):
         self.assertEqual(groups["入库"]["合计"], "12345678901234567890.1234567891")
         self.assertEqual(groups["出库"], {"单位": "千克", "业务": "出库", "缺数期间": [day]})
         self.assertEqual(len(summarize(report)["分组"]), 2)
-        self.assertIn("暂不计算合计和峰值", render(report))
+        self.assertIn("暂不计算合计和峰值", render(dict(report, canExport=True)))
         report["rows"][0]["canViewDetail"] = False
         with self.assertRaises(ValueError):
             summarize(report)

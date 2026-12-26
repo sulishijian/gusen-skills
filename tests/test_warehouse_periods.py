@@ -43,6 +43,27 @@ class Periods(unittest.TestCase):
             self.assertEqual(date.fromisoformat(b["start"]) + timedelta(days=13), day)
             day += timedelta(days=1)
 
+    def test_colloquial_comparisons(self):
+        for label, start, end, prior, cutoff in (
+            ("今天对比昨天", "2026-01-01", "2026-01-01", "2025-12-31", "2025-12-31"),
+            ("今儿比昨儿", "2026-01-01", "2026-01-01", "2025-12-31", "2025-12-31"),
+            ("昨天跟前天比呢？", "2025-12-31", "2025-12-31", "2025-12-30", "2025-12-30"),
+            ("这周比上周同期", "2025-12-29", "2026-01-01", "2025-12-22", "2025-12-25"),
+            ("上周比上上周", "2025-12-22", "2025-12-28", "2025-12-15", "2025-12-21"),
+            ("上个月和上上个月比", "2025-12-01", "2025-12-31", "2025-11-01", "2025-11-30"),
+            ("上季度比上上季度", "2025-10-01", "2025-12-31", "2025-07-01", "2025-09-30"),
+            ("近7天比前7天", "2025-12-26", "2026-01-01", "2025-12-19", "2025-12-25"),
+            ("最近两周跟前两周比", "2025-12-19", "2026-01-01", "2025-12-05", "2025-12-18"),
+        ):
+            with self.subTest(label=label):
+                x = period(label, "2026-01-01")
+                self.assertEqual((x["start"], x["end"]), (start, end))
+                self.assertEqual(x["baseline"], dict(start=prior, end=cutoff))
+        for ambiguous in ("上个夜班比前班", "近7天比前6天", "近三个月比前三个月",
+                          "这周比上周", "去年同期", "昨天比前天，改成今天", "今年和去年整年"):
+            with self.subTest(ambiguous=ambiguous), self.assertRaises(ValueError):
+                period(ambiguous, "2026-01-01")
+
     def test_no_guessing_shifts_or_compound_inputs(self):
         for term in ("前段时间","上个班","昨天到今天", "近0天","上三天","今天别查，昨天呢","上个结算月"):
             with self.assertRaises(ValueError):

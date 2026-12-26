@@ -39,8 +39,8 @@ def valid(value, field):
     units = len(value.encode('utf-16-le')) // 2
     if units > 8192:
         return False
-    # A fixed choice is supplied by display name. Only the server resolves the stored code.
-    if "choices" in field and not field.get("linked"):
+    # Compare display names, not stored code types. Linked choices still require verification.
+    if "choices" in field and (not field.get("linked") or field.get("inputKind") == "choice"):
         return value in field["choices"]
     length = field.get("maxLength")
     if length is not None:
@@ -251,13 +251,15 @@ class Review:
     def group_question(self, group, rows, fields, by_name):
         """Use the full section, even when the preview stopped at 50 findings."""
         item = self.first
-        if (not item or item["group"] != group or group == "header" or not self.question
-                or item["issue"] != "必填" or self.counts["unmapped"]):
+        if (not item or item["group"] != group or not item["field"] or not self.question
+                or self.counts["unmapped"]):
             return
         ident = item["field"]
         label = fields.catalog[ident][1]["FIELD_NAME"]
         if fields.labels.get(label) != ident:
             self.question = ""
+            return
+        if group == "header" or item["issue"] != "必填":
             return
         name = label if by_name else ident
         empty = [i for i, row in enumerate(rows, 1)
@@ -324,7 +326,7 @@ def inspect_row(review, group, number, row, compiled, rich, by_name):
 
 def revise(job):
     """Revise explicit cells in one visible column of the current form."""
-    base, edits = shared["take_edits"](job, {"group", "row", "field", "before", "value"}, MAX_ROWS)
+    base, edits, fill_only = shared["take_edits"](job, {"group", "row", "field", "before", "value"}, MAX_ROWS)
     schema, draft, rich = validate_scope(base)
     group, name = edits[0]["group"], edits[0]["field"]
     require(rich and isinstance(group, str) and all(type(e["row"]) is int for e in edits))
@@ -340,8 +342,10 @@ def revise(job):
                {ident for ident, (_, field) in index.catalog.items() if editable(field)})
     start = 0 if group == "header" else 1
     positions = [e["row"] - start for e in edits]
-    updated = shared["replace_cells"](rows, positions, edits, allowed)
+    updated = shared["replace_cells"](rows, positions, edits, allowed, fill_only)
     field = index.catalog[index.labels[name] if by_name else name][1]
+    if fill_only and field.get("hasDefault"):
+        raise shared["Verify"]("本次只补空项，须先核对系统默认值，未修改草稿，未保存。")
     for pos in positions:
         if ((by_name and index.bind(updated[pos]) is None) or
                 (not by_name and not updated[pos].keys() <= allowed)):
@@ -349,8 +353,11 @@ def revise(job):
     for e in edits:
         value = e["value"]
         if ("choices" in field and value not in field["choices"]) or not valid(value, field):
+            label = field.get("FIELD_NAME")
+            if isinstance(label, str) and index.labels.get(label) is None:
+                raise shared["Verify"]("需先核对字段归属，未修改草稿，未保存。")
             item = dict(group=group, row=e["row"], issue="核对选项" if "choices" in field else "核对格式")
-            raise shared["Clarify"](prompt(item, field.get("FIELD_NAME")) or "这项的正确值是什么？")
+            raise shared["Clarify"](prompt(item, label) or "这项的正确值是什么？")
     if len(edits) > 1 and unresolved(field):
         raise shared["Verify"]("需要核对各行的来源或可选值，未修改草稿，未保存。")
     revised = dict(draft)
