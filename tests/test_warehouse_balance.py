@@ -33,6 +33,47 @@ def task(stages, mode="inbound"):
 
 
 class BalanceTests(unittest.TestCase):
+    def test_other_project_ordered_flow(self):
+        first = row("A", "01", 10, "2吨")
+        last = row("B", "02", 8, "1800kg", first)
+        payload = task({"移出": [first], "确认": [last]}, "linked")
+        payload["stages"] = []
+        for page, name, kind in (("a", "移出", "A"), ("b", "确认", "B")):
+            payload["stages"].append(dict(name=name, pageId=page, billType=kind))
+            payload["sources"][name].update(pageId=page, billType=kind, scopeVerified=True,
+                                             basisVerified=True, linksVerified=True)
+        result = verify(payload)
+        self.assertEqual(result["分段"]["移出至确认"]["按实绩"]["欠"], {"数量": "2 卷", "重量": "0.2 吨"})
+        for patch in (dict(pageId="其他"), dict(billType="A"), dict(linksVerified=1),
+                      dict(basisVerified=False), dict(scopeVerified=False), dict(hiddenFields=["来源行"])):
+            changed = deepcopy(payload)
+            changed["sources"]["确认"].update(patch)
+            self.held(changed)
+        for key in ("menuId", "variant", "schemaVersion", "permissionVersion"):
+            changed = deepcopy(payload)
+            changed["stages"][1][key] = "新"
+            changed["sources"]["确认"][key] = "旧"
+            self.held(changed)
+        for obj in (payload, payload["stages"][0], payload["sources"]["确认"], last):
+            for key in ("linksVerified", "basisVerified", "effectVerified"):
+                obj[key] = False
+                self.held(payload)
+                del obj[key]
+        last["id"][1] = "不同单种"
+        self.held(payload)
+
+    def test_field_scope_and_effect_override(self):
+        for patch in (dict(effective=False), dict(effectVerified=False), dict(stateConflict=True),
+                      dict(state="已作废", stateConflict=True), dict(state="已撤销", effectVerified=False),
+                      dict(permissions=dict(hiddenFields=["行号"])),
+                      dict(hiddenFields=["数量"]), dict(permissions=dict(visibleFields=["单号"])),
+                      dict(scopeVerified=False), dict(menuId="其他"), dict(variant="另一业务")):
+            changed = deepcopy(self.data)
+            changed["sources"]["收货"]["rows"][0].update(patch)
+            self.held(changed)
+        self.data["permissions"] = {"hiddenFields": ["重量"]}
+        self.held(self.data)
+
     def setUp(self):
         self.plan = row("预报", "001", 100, "2000 吨")
         self.received = row("收货", "002", 98, "1960000 kg", self.plan)

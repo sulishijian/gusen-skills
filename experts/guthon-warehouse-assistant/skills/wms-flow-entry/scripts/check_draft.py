@@ -55,6 +55,10 @@ def contract(stage):
 
 def question_for(issues, stage, lines):
     """Ask for one business fact. Technical mapping and identity checks stay internal."""
+    # The upstream document can supply the owner, warehouse and available batches.
+    if SOURCE[stage] and any(i["field"] == "sourceNo" and i["row"] == 0
+                             and i["reason"] == "缺失或待核" for i in issues):
+        return f"这次按哪张{SOURCE[stage]}办理？"
     # Keep issue positions for programmatic edits. Only a unique, unambiguous
     # numeric rowId can stand for an original line in an employee question.
     numbers = []
@@ -228,12 +232,14 @@ def checked_edit(job):
     if set(base) != {"scope", "schemaScope", "schema", "draft"} or not shared["same_scope"](base):
         raise ValueError("请重新核对本次草稿范围")
     schema, data = base["schema"], base["draft"]
-    if not (isinstance(schema, dict) and schema.get("protocol") == "FLOW1"
-            and schema.get("status") == "schema_ready" and schema.get("billType")
+    if not (schema.get("protocol") == "FLOW1" and "variant" not in schema
+            and schema.get("status") == "schema_ready"
+            and isinstance(schema.get("billType"), str) and not missing(schema["billType"])
             and isinstance(data, dict) and set(data) == {"stage", "header", "lines"}
             and isinstance(data["stage"], str) and data["stage"] in SOURCE and data["stage"] == schema.get("stage")
             and isinstance(data["lines"], list) and len(data["lines"]) <= MAX_LINES):
         raise ValueError("请先核对当前环节、明细和原始凭据")
+    shared["check_column"](edits)
     by_id = {}
     for i, row in enumerate(data["lines"]):
         target = row.get("rowId") if isinstance(row, dict) else None

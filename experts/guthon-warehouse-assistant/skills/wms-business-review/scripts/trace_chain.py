@@ -15,6 +15,7 @@ STRONG = {"卷号", "码单号", "原始入库码单号", "库存码单号"}
 DISPLAY = {"数量", "重量", "库位", "原库位", "新库位", "原货主", "新货主", "货主", "经办人", "金额"}
 PRIVATE_KEYS = {"货主", "客户", "车牌号"}
 PRIVATE = PRIVATE_KEYS | {"金额", "经办人", "原货主", "新货主"}
+VISIBLE = FIELDS | DISPLAY | {"单号", "行号", "状态", "时间", "来源行"}
 BLOCKED = {"denied": "无权", "summary": "仅汇总", "unavailable": "未接入", "failed": "查询失败"}
 
 
@@ -77,7 +78,8 @@ def rights(item, default_access=None, *, row=False):
     denied = {"E_PERMISSION_DENIED", "PERMISSION_DENIED", "FORBIDDEN", "DENIED", "403", "401", "无权", "无权限", "权限不足"}
     access = item.get("access", default_access)
     if ({status, code} & denied or item.get("denied") or item.get("summaryOnly")
-            or any(item.get(k, True) is not True for k in ("authorized", "allowed", "canView", "permitted"))
+            or any(item.get(k, True) is not True for k in
+                   ("authorized", "allowed", "canView", "permitted", "canViewHeader", "scopeVerified"))
             or access == "detail" and any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))):
         return "denied", False
     if (item.get("error") or code not in ("OK", "SUCCESS", "PARTIAL")
@@ -86,7 +88,8 @@ def rights(item, default_access=None, *, row=False):
             or any(item.get(k, True) is not True for k in ("success", "queryable", "verified"))):
         return "failed", False
     complete = (item.get("complete", default_access is not None) is True and "PARTIAL" not in (status, code)
-                and not any(item.get(k) for k in ("partial", "truncated", "hasMore", "unavailableTypes")))
+                and not any(item.get(k) for k in ("partial", "truncated", "hasMore", "unavailableTypes",
+                                                  "scopeIncomplete", "missingPages")))
     for meta in restrictions(item):
         nested, covered = rights(meta, access)
         if nested != access:
@@ -104,6 +107,21 @@ def grants(item, limit, *, source=False):
     if not isinstance(requested, list) or not all(isinstance(f, str) for f in requested):
         raise ValueError("敏感字段授权格式不明")
     return limit.intersection(requested)
+
+
+def visible(item, limit):
+    """Intersect page visibility at each level, independently of sensitive-field grants."""
+    for meta in restrictions(item):
+        limit = visible(meta, limit)
+    for key in ("visibleFields", "hiddenFields"):
+        if key not in item:
+            continue
+        fields = item[key]
+        if not isinstance(fields, list):
+            raise ValueError("请核实当前字段范围")
+        fields = set(map(label, fields))
+        limit = limit.intersection(fields) if key == "visibleFields" else limit.difference(fields)
+    return limit
 
 
 def source_groups(sources):
@@ -166,6 +184,7 @@ def read_sources(data):
     if access != "detail":
         raise ValueError("追踪任务未获授权或读取失败")
     task_grants = grants(data, PRIVATE)
+    task_visible = visible(data, VISIBLE)
     start_field = data["start"]["field"]
     others = data.get("otherWarehouses", [])
     if not isinstance(others, list):
@@ -175,7 +194,7 @@ def read_sources(data):
     if not task_complete:
         gaps.add("分页或覆盖未核实")
     pending, skipped, incomplete, limited = [], set(), set(), set()
-    masks = {}
+    masks, columns = {}, {}
     if not isinstance(data["sources"], list) or not data["sources"]:
         raise ValueError("缺少已核实的取数范围")
     groups = source_groups(data["sources"])
@@ -192,6 +211,8 @@ def read_sources(data):
             continue
         if access not in ("detail", "header"):
             raise ValueError("未核实访问级别")
+        for ref in ids:
+            columns[ref] = visible(source, columns.get(ref, task_visible))
         if access == "header":
             gaps.add("仅单头")
             limited.update(ids)
@@ -203,7 +224,7 @@ def read_sources(data):
             gaps.add("分页或覆盖未核实")
             incomplete.update(ids)
 
-    partial_rows = set()
+    partial_rows, masks_by_row, entries = set(), {}, []
     for source, ids in zip(data["sources"], groups):
         warehouse = source["scope"]["warehouse"]
         if skipped & ids or (warehouse, None) in skipped:
@@ -212,8 +233,11 @@ def read_sources(data):
         if limited & ids and not header:
             continue
         name = label(source["name"])
+        page_fields = set.intersection(*(columns[ref] for ref in ids))
         allowed_fields = set() if header else set.intersection(*(masks[ref] for ref in ids))
-        if start_field in PRIVATE_KEYS - allowed_fields:
+        if not {"单号", start_field} <= page_fields or start_field in PRIVATE_KEYS - allowed_fields:
+            gaps.add("起点字段权限未核实")
+        if not header and "行号" not in page_fields:
             gaps.add("起点字段权限未核实")
         if not isinstance(source["rows"], list):
             raise ValueError("缺少授权行")
@@ -228,32 +252,46 @@ def read_sources(data):
                 raise ValueError("行权限或读取状态异常")
             if not row_complete:
                 gaps.add("分页或覆盖未核实")
-            hidden = PRIVATE - grants(row, allowed_fields)
-            if start_field in PRIVATE_KEYS and start_field in hidden:
-                gaps.add("起点字段权限未核实")
-            keys = {} if header else {k: label(v) for k, v in row.get("keys", {}).items() if k in FIELDS - hidden}
-            facts = {} if header else {k: label(v) for k, v in row.get("facts", {}).items() if k in DISPLAY - hidden}
-            if "货主" in facts and keys.setdefault("货主", facts["货主"]) != facts["货主"]:
-                raise ValueError("同一行的货主信息不一致，请重新核实")
-            event = {"标识": list(uid), "来源": name, "时间": clock(row.get("at")),
-                     "口径": label(source["basis"]), "状态": label(row.get("status", "待核")), **facts}
-            if uid in events and events[uid] != (keys, event):
-                raise ValueError("同一行证据冲突，请区分业务事件或重查")
-            events[uid] = keys, event
-            if header:
-                continue
+            hidden = (PRIVATE - grants(row, allowed_fields)) | (VISIBLE - visible(row, page_fields))
             if not task_complete or not row_complete or ids & incomplete:
                 partial_rows.add(uid)
-            pending.extend((uid, link) for link in row.get("links", []))
-            for ref in row.get("parents", []):
-                if ref["by"] not in LINKS:
-                    gaps.add("关联依据不足")
-                    continue
-                upstream = identity(ref["id"])
-                if upstream[0] != warehouse and ref["by"] != "调拨行":
-                    gaps.add("跨库关联待核")
-                    continue
-                refs.add((upstream, uid, ref["by"]))
+            # Repeated joins can carry different permissions. Intersect before reading any facts.
+            masks_by_row.setdefault(uid, set()).update(hidden)
+            entries.append((uid, header, name, source, row))
+
+    for uid, header, name, source, row in entries:
+        warehouse = uid[0]
+        hidden = masks_by_row[uid]
+        if "单号" in hidden or (not header and "行号" in hidden):
+            gaps.add("单据标识不可用")
+            continue
+        if start_field in hidden:
+            gaps.add("起点字段权限未核实")
+        keys = {} if header else {k: label(v) for k, v in row.get("keys", {}).items() if k in FIELDS - hidden}
+        facts = {} if header else {k: label(v) for k, v in row.get("facts", {}).items() if k in DISPLAY - hidden}
+        if "货主" in facts and keys.setdefault("货主", facts["货主"]) != facts["货主"]:
+            raise ValueError("同一行的货主信息不一致，请重新核实")
+        event = {"标识": list(uid), "来源": name, "时间": "" if "时间" in hidden else clock(row.get("at")),
+                 "口径": label(source["basis"]),
+                 "状态": "待核" if "状态" in hidden else label(row.get("status", "待核")), **facts}
+        if uid in events and events[uid] != (keys, event):
+            raise ValueError("同一行证据冲突，请区分业务事件或重查")
+        events[uid] = keys, event
+        if header:
+            continue
+        if "来源行" in hidden and (row.get("links") or row.get("parents")):
+            gaps.add("来源关系待核")
+            continue
+        pending.extend((uid, link) for link in row.get("links", []))
+        for ref in row.get("parents", []):
+            if ref["by"] not in LINKS:
+                gaps.add("关联依据不足")
+                continue
+            upstream = identity(ref["id"])
+            if upstream[0] != warehouse and ref["by"] != "调拨行":
+                gaps.add("跨库关联待核")
+                continue
+            refs.add((upstream, uid, ref["by"]))
     if not any(s["scope"]["warehouse"] == scope["warehouse"] for s in data["sources"]):
         raise ValueError("缺少起点仓库的授权状态")
     if pending:

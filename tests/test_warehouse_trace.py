@@ -24,6 +24,40 @@ def request(*sources):
 
 
 class TraceTests(unittest.TestCase):
+    def test_repeated_event_cannot_restore_hidden_columns_or_links(self):
+        for mask in ("单号", "行号", "来源行"):
+            restricted = dict(self.transfer, hiddenFields=[mask])
+            for pair in ((restricted, self.transfer), (self.transfer, restricted)):
+                result = trace(request(source(self.inbound, *pair)))
+                self.assertEqual(len(result["时间线"]), 1)
+                self.assertFalse(result["关联"])
+
+    def test_empty_hidden_source_and_partial_parent(self):
+        data = request(dict(source(), hiddenFields=["卷号"]))
+        data["start"]["field"] = "卷号"
+        self.assertEqual(trace(data)["结果"], "未核实")
+        up = dict(self.transfer, hiddenFields=["来源行"], complete=False)
+        down = dict(self.inbound, links=[dict(by="来源行", type="过户", bill="转", match=["卷号"])])
+        self.assertFalse(trace(request(source(up, down)))["关联"])
+
+    def test_masked_fields_not_used_as_private_or_ordinary_keys(self):
+        entry = dict(self.inbound, facts={"重量": "秘密重量", "金额": "秘密金额"}, status="秘密状态")
+        src = dict(source(entry), pageId="p", permittedFacts=["金额"])
+        newer = dict(source(), pageId="p", name="新名", permissions={"hiddenFields": ["卷号", "重量", "状态", "金额"]})
+        plan = request(src, newer)
+        self.assertNotIn("秘密", str(trace(plan)))
+        plan["start"]["field"] = "卷号"
+        self.assertEqual(trace(plan)["结果"], "未核实")
+        for change in (dict(permissions=dict(visibleFields=[])), dict(canViewHeader=False),
+                       dict(scopeVerified=False), dict(hiddenFields=["单号"])):
+            self.assertNotIn("001", str(trace(request(src, dict(newer, **change)))))
+
+    def test_hidden_reference_blocks_traversal(self):
+        self.transfer["permissions"] = {"hiddenFields": ["来源行"]}
+        result = trace(request(source(self.inbound, self.transfer)))
+        self.assertEqual(len(result["时间线"]), 1)
+        self.assertIn("来源关系待核", result["覆盖提示"])
+
     def test_nested_access_is_not_weaker_than_top_level(self):
         for meta in (dict(permissions=dict(canViewDetail=False)), dict(coverage=dict(denied=True)),
                      dict(pagination=dict(allowed=False)), dict(verified=False)):

@@ -34,6 +34,28 @@ def permission_layers(item):
             yield from permission_layers(item[field])
 
 
+def verified_scope(item):
+    return (item.get("scopeVerified", True) is True and item.get("filtersVerified", True) is True
+            and item.get("scopeIncomplete", False) is False)
+
+
+def detail_restricted(item):
+    return (item.get("detailHidden", False) is not False
+            or any(item.get(key, True) is not True for key in ("canViewDetail", "detailAllowed", "detailVisible")))
+
+
+def field_set(raw):
+    if not isinstance(raw, list) or any(not isinstance(v, str) or not v or v.strip() != v for v in raw):
+        raise ValueError("请核实本次字段范围")
+    return frozenset(raw)
+
+
+def require_fields(layer, fields):
+    if (("visibleFields" in layer and not fields <= field_set(layer["visibleFields"]))
+            or ("hiddenFields" in layer and fields & field_set(layer["hiddenFields"]))):
+        raise ValueError("核对所需字段不可见")
+
+
 def bill_requests(data):
     codes = data["billCodes"]
     operation = data.get("operation", "FIND")
@@ -103,9 +125,12 @@ def check_item(item, default_size, cap, page_limit):
         if ((summary and operation not in ("SUM", "TREND"))
                 or (operation not in ("SUM", "TREND") and layer.get("canViewHeader", True) is not True)
                 or (operation in ("DETAIL", "REPORT", "QUERY") and
-                    (access != "DETAIL" or layer.get("canViewDetail", True) is not True
-                     or layer.get("detailAllowed", True) is not True))):
+                    (access != "DETAIL" or detail_restricted(layer)))):
             raise ValueError("当前权限不支持该查询层级")
+        if operation == "DETAIL":
+            require_fields(layer, {"DETAIL_ID"})
+        elif operation in ("FIND", "LIST"):
+            require_fields(layer, {"BILL_CODE", "BILL_TYPE_CODE"})
     if page == "BILLS":
         check_bill(operation, filters, cap)
     else:
@@ -141,7 +166,7 @@ def prepare(data):
     for layer in permission_layers(cap):
         if (any(layer.get(k, True) is not True for k in
                 ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
-                or layer.get("code", "OK") not in ("OK", "SUCCESS")
+                or not verified_scope(layer) or layer.get("code", "OK") not in ("OK", "SUCCESS")
                 or layer.get("denied") or layer.get("error")
                 or str(layer.get("status", "OK")).upper() not in ("OK", "SUCCESS")
                 or str(layer.get("access", "DETAIL")).upper() not in ("HEADER", "DETAIL", "SUMMARY")):

@@ -10,6 +10,7 @@ shared = run_path(str(Path(__file__).with_name("draft_common.py")))
 missing = shared["missing"]
 MAX_ROWS = 200
 MAX_ITEMS = 50
+DEFAULT_CHECK = "有默认配置，需核实实际带出值"
 
 # Field identities and machine flags come from the live contract, never from attachments.
 KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,127}")
@@ -96,7 +97,7 @@ def validate_scope(job):
     require(isinstance(limits, list) and all(isinstance(item, str) and item for item in limits))
     if "variant" in schema or "variant" in draft:
         choice = schema.get("variant")
-        require(rich and isinstance(choice, str) and choice.strip()
+        require(rich and isinstance(choice, str) and not missing(choice)
                 and len(choice) <= 100 and draft.get("variant") == choice)
     if rich:
         require(isinstance(schema.get("version"), str) and schema["version"].strip() and
@@ -128,6 +129,18 @@ def editable(field):
             and field.get("inputKind") != "system")
 
 
+def priority(field):
+    # Linked inputs can change subsequent choices even without a reference control.
+    return 0 if field.get("linked") else PRIORITY[field.get("inputKind", "value")]
+
+
+def manual_text(field):
+    """A plain header text value is copied only from checked employee input."""
+    return (field.get("inputKind", "value") == "value" and not field.get("linked")
+            and "choices" not in field and str(field.get("DATA_TYPE") or "").upper()
+            in {"", "CHAR", "VARCHAR", "NCHAR", "NVARCHAR", "TEXT", "STRING"})
+
+
 def unresolved(field):
     kind = field.get("inputKind")
     if field.get("linked") or kind == "reference":
@@ -148,11 +161,12 @@ class FieldIndex:
     def __init__(self, fields, rich):
         self.catalog, self.labels = {}, {}
         self.required, self.defaults = [], []
+        self.can_fill = False
         for field in fields:
             require(isinstance(field, dict))
             kind = field.get("inputKind", "value")
             require(isinstance(kind, str) and kind in PRIORITY)
-        ordered = sorted(fields, key=lambda f: PRIORITY[f.get("inputKind", "value")])
+        ordered = sorted(fields, key=priority)
         for position, field in enumerate(ordered):
             ident = key(field.get("FIELD_ID"))
             require(ident not in self.catalog)
@@ -169,7 +183,8 @@ class FieldIndex:
                             and all(isinstance(x, str) and x.strip() and len(x) <= 48 for x in values)
                             and len(set(values)) == len(values))
                 if editable(field):
-                    caption = (ident, label, field.get("inputKind", "value"))
+                    self.can_fill = True
+                    caption = (ident, label, priority(field))
                     if field.get("hasDefault"):
                         self.defaults.append(caption)
                     elif field["required"]:
@@ -197,7 +212,8 @@ def prompt(item, label):
     if not item:
         return ""
     if item["issue"] == "缺少明细":
-        return "这张单还要补哪些明细？"
+        area = "明细" if item["group"] == "lines" else "附加明细"
+        return f"还需至少{item['shortage']}行{area}，要补哪些？"
     where = "" if item["group"] == "header" else f"第{item['row']}行的"
     if item["issue"] == "本行没有有效值":
         return f"{where}明细还需要填写吗？"
@@ -217,36 +233,38 @@ class Review:
         self.items = {k: [] for k in ("missingOrInvalid", "unmapped", "verify", "defaults")}
         self.counts = dict.fromkeys(self.items, 0)
         self.first, self.rank, self.question = None, 3, ""
+        self.has_content = False
+        self.header_defaults = []
 
-    def add(self, bucket, group, row, field, issue, label=None, kind="value", **info):
+    def add(self, bucket, group, row, field, issue, label=None, order=2, ask=True, **info):
         self.counts[bucket] += 1
         # Preserve a leading error. Only a required selector can outrank an earlier blank.
         rank = 3
         if bucket == "missingOrInvalid" and self.rank:
-            if issue == "必填":
-                rank = min(PRIORITY[kind], 2)
+            if issue in ("必填", "缺少明细", "本行没有有效值"):
+                rank = min(order, 2)
             elif self.first is None:
                 rank = 0
         if self.counts[bucket] > MAX_ITEMS and rank >= self.rank:
             return
         item = dict(group=group, row=row, field=field, issue=issue, **info)
         if rank < self.rank:
-            self.first, self.rank, self.question = item, rank, prompt(item, label)
+            self.first, self.rank, self.question = item, rank, prompt(item, label) if ask else ""
         if self.counts[bucket] <= MAX_ITEMS:
             self.items[bucket].append(item)
 
     def add_blanks(self, group, number, fields):
         for bucket, pending, reason in (("missingOrInvalid", fields.required, "必填"),
-                                        ("defaults", fields.defaults, "由系统带出，预检时核对")):
+                                        ("defaults", fields.defaults, DEFAULT_CHECK)):
             space = MAX_ITEMS - len(self.items[bucket])
             # FieldIndex orders selectors first. Even a full preview needs just one candidate.
             if not space and bucket == "missingOrInvalid" and self.rank:
                 space = 1
-            for ident, label, kind in pending[:space]:
-                self.add(bucket, group, number, ident, reason, label, kind)
+            for ident, label, order in pending[:space]:
+                self.add(bucket, group, number, ident, reason, label, order)
             self.counts[bucket] += max(0, len(pending) - space)
         if group != "header" and not fields.required:
-            self.add("missingOrInvalid", group, number, "", "本行没有有效值")
+            self.add("missingOrInvalid", group, number, "", "本行没有有效值", ask=fields.can_fill)
 
     def group_question(self, group, rows, fields, by_name):
         """Use the full section, even when the preview stopped at 50 findings."""
@@ -268,14 +286,20 @@ class Review:
             self.question = shared["blank_question"](empty, label)
 
     def result(self, complete):
+        if not self.has_content:
+            for ident in self.header_defaults:
+                self.add("verify", "header", 0, ident, "只有可自动带出的单头值，需核实本次内容")
         # A misbound value may already answer the apparent missing-field question.
         unmapped = self.items["unmapped"]
         first = unmapped[0] if unmapped else self.first
-        status = "draft_checked" if complete and not self.counts["verify"] else "draft_only"
+        checked = complete and self.has_content and not self.counts["verify"]
+        empty = not self.has_content and not first and not self.counts["verify"]
+        status = "draft_checked" if checked else "draft_only"
         return dict(self.items, status="needs_review" if first else status,
                     counts=self.counts, truncated=any(n > MAX_ITEMS for n in self.counts.values()),
                     first=first, question="" if unmapped else self.question,
-                    pageRulesKnown=complete, message="草稿未保存。")
+                    pageRulesKnown=complete,
+                    message="还没有本次录入的内容，草稿未保存。" if empty else "草稿未保存。")
 
 
 def inspect_row(review, group, number, row, compiled, rich, by_name):
@@ -288,6 +312,7 @@ def inspect_row(review, group, number, row, compiled, rich, by_name):
     if not row:
         review.add_blanks(group, number, compiled)
         return
+    entered = template = False
     for ident in row:
         if key(ident) not in compiled.catalog:
             review.add("unmapped", group, number, ident, "未映射")
@@ -311,23 +336,37 @@ def inspect_row(review, group, number, row, compiled, rich, by_name):
                 review.add("missingOrInvalid", group, number, ident, "核对选项", field.get("FIELD_NAME"))
             elif not valid(value, field):
                 review.add("missingOrInvalid", group, number, ident, "核对格式", field.get("FIELD_NAME"))
-            elif unresolved(field):
-                review.add("verify", group, number, ident, "核对选项或来源")
+            else:
+                needs_check = unresolved(field)
+                if not field.get("hasDefault") or group == "header" and manual_text(field):
+                    entered = True
+                elif group != "header":
+                    template = True
+                elif not needs_check:
+                    review.header_defaults.append(ident)
+                if needs_check:
+                    review.add("verify", group, number, ident, "核对选项或来源")
         elif value and value.strip():
             review.add("missingOrInvalid", group, number, ident, "待核实", field.get("FIELD_NAME"))
         elif field.get("hasDefault"):
-            review.add("defaults", group, number, ident, "由系统带出，预检时核对")
+            review.add("defaults", group, number, ident, DEFAULT_CHECK)
         elif field["required"]:
             review.add("missingOrInvalid", group, number, ident, "必填", field.get("FIELD_NAME"),
-                       field.get("inputKind", "value"))
-    if group != "header" and not compiled.required and all(isinstance(v, str) and not v.strip() for v in row.values()):
-        review.add("missingOrInvalid", group, number, "", "本行没有有效值")
+                       priority(field))
+    if entered:
+        review.has_content = True
+    elif template:
+        # hasDefault does not identify the actual default or prove who supplied a value.
+        review.add("verify", group, number, "", "本行只填了有默认配置的字段，需核实本次明细")
+    elif group != "header" and not compiled.required and all(isinstance(v, str) and not v.strip() for v in row.values()):
+        review.add("missingOrInvalid", group, number, "", "本行没有有效值", ask=compiled.can_fill)
 
 
 def revise(job):
     """Revise explicit cells in one visible column of the current form."""
     base, edits, fill_only = shared["take_edits"](job, {"group", "row", "field", "before", "value"}, MAX_ROWS)
     schema, draft, rich = validate_scope(base)
+    shared["check_column"](edits)
     group, name = edits[0]["group"], edits[0]["field"]
     require(rich and isinstance(group, str) and all(type(e["row"]) is int for e in edits))
     groups = {name: (fields, rows) for name, fields, rows, _ in sections(schema, draft, rich)}
@@ -385,13 +424,15 @@ def plan(job):
         field_count += len(fields)
         compiled = FieldIndex(fields, rich)
         if len(rows) < minimum:
-            review.add("missingOrInvalid", group, 0, "", "缺少明细", minimum=minimum)
+            review.add("missingOrInvalid", group, 0, "", "缺少明细", minimum=minimum,
+                       shortage=minimum - len(rows), ask=compiled.can_fill)
         by_name = draft.get("fieldMode") == "labels"
         for number, row in enumerate(rows, 0 if group == 'header' else 1):
             inspect_row(review, group, number, row, compiled, rich, by_name)
         review.group_question(group, rows, compiled, by_name)
     require(field_count)
-    return review.result(rich and not schema.get("partial", False) and not schema.get("constraints"))
+    return review.result(rich and "variant" not in schema and not schema.get("partial", False)
+                         and not schema.get("constraints"))
 
 
 if __name__ == "__main__":

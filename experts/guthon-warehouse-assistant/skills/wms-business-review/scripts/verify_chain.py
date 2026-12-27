@@ -6,7 +6,7 @@ from collections import defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 
-from trace_chain import check_scope, clock, grants, identity, label, read_evidence, rights
+from trace_chain import check_scope, clock, grants, identity, label, read_evidence, restrictions, rights, visible
 
 PATHS = {"inbound": ("预报", "收货", "入库"), "outbound": ("提单", "发货", "实提")}
 KG = {"t": 1000, "T": 1000, "吨": 1000, "公斤": 1, "千克": 1, "kg": 1, "KG": 1}
@@ -28,6 +28,32 @@ def permit(item, scope, dimensions, default=None):
     require(rights(item, default) == ("detail", True))
     require(grants(item, dimensions) == dimensions)
     require(item.get("verified", True) is True)
+    for guard in (item, *restrictions(item)):
+        require(all(guard.get(k, True) is True for k in ("basisVerified", "linksVerified", "effectVerified"))
+                and guard.get("stateConflict", False) is False, "数量口径、原行或生效证据待核")
+
+
+def stage_path(data):
+    """Extra linear paths must be tied to authorized pages, never inferred from row order."""
+    if data["mode"] != "linked":
+        require("stages" not in data)
+        return PATHS[data["mode"]]
+    steps = data["stages"]
+    require(isinstance(steps, list) and len(steps) >= 2)
+    path = []
+    for step in steps:
+        name = label(step["name"])
+        require(name not in path)
+        source = data["sources"][name]
+        permit(step, data["scope"], set(data["units"]), "detail")
+        require(all(k not in step or step[k] == source.get(k)
+                    for k in ("menuId", "variant", "schemaVersion", "permissionVersion", "tool")))
+        require(source["pageId"] == label(step["pageId"]) and
+                source["billType"] == label(step["billType"]) and source["scopeVerified"] is True)
+        require(source["basisVerified"] is True and source["linksVerified"] is True)
+        path.append(name)
+    require(len({a + "至" + b for a, b in zip(path, path[1:])}) == len(path) - 1)
+    return path
 
 
 def evidence(data, path, dimensions):
@@ -37,20 +63,33 @@ def evidence(data, path, dimensions):
         label(scope[key])
     clock(scope["asOf"])
     permit(data, scope, dimensions, "detail")
+    required = dimensions | {"单号", "行号", "状态"}
+    allowed = visible(data, required | {"来源行"})
     require(set(data["sources"]) == set(path))
     unique, stages = {}, {}
-    for step in path:
+    linked = data.get("mode") == "linked"
+    for position, step in enumerate(path):
         source = data["sources"][step]
         require(source["scope"] == scope and source["verified"] is True)
         label(source["tool"])
         permit(source, scope, dimensions)
+        fields = visible(source, allowed)
+        if linked:
+            fields = visible(data["stages"][position], fields)
+        needed = required if step == path[0] else required | {"来源行"}
+        require(needed <= fields, "当前可见字段不足以核对完整业务链")
         require(isinstance(source["rows"], list))
         stages[step] = {}
         for row in source["rows"]:
             permit(row, scope, dimensions, "detail")
-            for k in ("tool", "pageId"):
+            require(needed <= visible(row, fields))
+            for k in ("tool", "pageId", "menuId", "variant", "billType", "schemaVersion", "permissionVersion"):
                 require(k not in row or row[k] == source.get(k))
             uid = identity(row["id"])
+            if linked:
+                require(uid[1] == source["billType"])
+            if row.get("state") in ("有效", "冲减生效"):
+                require(row.get("effective", True) is True, "生效证据不一致，请核对当前单据及冲销状态")
             require(uid[0] == scope["warehouse"])
             if uid in unique:
                 require(unique[uid] == (step, row), "同一明细出现不同证据，请核对原行")
@@ -141,7 +180,7 @@ def compare(expected, values, parents, units):
 
 
 def reconcile(data):
-    path, units = PATHS[data["mode"]], data["units"]
+    path, units = stage_path(data), data["units"]
     require(isinstance(units, dict) and units and set(units) <= {"数量", "重量"})
     for unit in units.values():
         label(unit)
