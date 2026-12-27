@@ -6,45 +6,73 @@ from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 
-from plan_batch import permission_layers, strict_json
+from plan_batch import (detail_restricted, field_set, permission_layers, require_fields, strict_json,
+                        verified_scope)
 
 
-def check_identity(item, identity):
-    """Bind explicit identity fields across pages, rows and nested permission layers."""
-    scope = item.get("scope", {})
-    if "scope" in item and (not isinstance(scope, dict) or identity.setdefault("scope", scope) != scope):
-        raise ValueError("回包权限范围变化")
-    for source in (scope, item):
-        for key in ("project", "account", "org", "epoch"):
-            if key in source:
-                value = source[key]
-                if (not isinstance(value, str) or not value or value != value.strip()
-                        or identity.setdefault(key, value) != value):
-                    raise ValueError("回包身份或权限范围变化")
+BASE = {"project", "account", "org", "epoch"}
+ROUTE = BASE | {"connection", "member", "role", "department", "pageId", "menuId", "variant",
+                "schemaVersion", "permissionVersion"}
+FIELDS = {"visibleFields", "hiddenFields"}
+VERIFIED = {"scopeVerified", "filtersVerified"}
 
 
-def check_access(item, *, row=False, partial=False, detail=False, identity=None):
+def check_identity(item, identity, detail):
+    """Local evidence only. Never add these fields to the MCP request."""
+    sources = [item]
+    if "scope" in item:
+        scope = item["scope"]
+        if (not isinstance(scope, dict) or not scope or scope.keys() - ROUTE - FIELDS - VERIFIED
+                or not verified_scope(scope)):
+            raise ValueError("回包权限范围变化")
+        if identity.setdefault("scope", frozenset(scope)) != scope.keys():
+            raise ValueError("回包权限范围变化")
+        sources.append(scope)
+    for source in sources:
+        for key in VERIFIED.intersection(source):
+            identity[key] = source[key]
+        for key in ROUTE.intersection(source):
+            value = source[key]
+            if (not isinstance(value, str) or not value or value != value.strip()
+                    or identity.setdefault(key, value) != value):
+                raise ValueError("回包身份或权限范围变化")
+        for key in FIELDS.intersection(source):
+            fields = field_set(source[key])
+            if identity.setdefault(key, fields) != fields:
+                raise ValueError("可见字段范围变化")
+        require_fields(source, {"DETAIL_ID"} if detail else {"BILL_CODE", "BILL_TYPE_CODE"})
+
+
+def check_access(item, *, row=False, partial=False, detail=False, identity=None, filters=None):
     """Reject explicit denials before using any cached fields or duplicate rows."""
     if not isinstance(item, dict):
         raise ValueError("单据回包格式错误")
     if identity is not None:
-        check_identity(item, identity)
+        check_identity(item, identity, detail)
+    if filters is not None:
+        for key in ("filters", "appliedFilters"):
+            if key in item:
+                if item[key] != filters:
+                    raise ValueError("页面筛选与请求不符")
+                if identity is not None:
+                    identity[key] = True
     flags = ("canView", "canViewHeader", "allowed", "authorized", "permitted", "queryable", "verified", "success")
     access = str(item.get("access", "detail")).strip().lower()
-    header_only = access == "header" or any(item.get(k, True) is not True for k in ("canViewDetail", "detailAllowed"))
+    header_only = access == "header" or detail_restricted(item)
     status = str(item.get("status", "OK")).strip().upper()
     success = ("OK", "SUCCESS", "PARTIAL") if partial else ("OK", "SUCCESS")
-    if (any(item.get(k, True) is not True for k in flags)
+    if (not verified_scope(item) or any(item.get(k, True) is not True for k in flags)
             or access not in ("header", "detail") or (detail and header_only) or item.get("denied") or item.get("error")
             or item.get("summaryOnly", False) is not False
             or item.get("code", "OK") not in success or (not row and status not in success)
             or status in ("ERROR", "FAILED", "DENIED", "FORBIDDEN", "UNAUTHORIZED", "E_PERMISSION_DENIED",
-                          "PERMISSION_DENIED", "401", "403", "无权限", "无权")
+                          "PERMISSION_DENIED", "401", "403", "无权限", "无权",
+                          "REPORT_SCOPE_UNAVAILABLE", "E_REPORT_SCOPE")
             or (not partial and incomplete(item))):
         raise ValueError("单据可见范围或回包状态未核实，停止该范围")
     for layer in ("coverage", "permissions"):
         if layer in item:
-            header_only |= check_access(item[layer], detail=detail, partial=partial, identity=identity)
+            header_only |= check_access(item[layer], detail=detail, partial=partial, identity=identity, filters=filters)
     return header_only
 
 
@@ -82,8 +110,13 @@ def check_date(row, basis, start, end):
 
 
 def match_list(data):
-    if not isinstance(data, dict) or data.keys() != {"billCodes", "filters", "pages"}:
-        raise ValueError("只接受 billCodes、filters 和 pages，额外条件请在原报表中核实")
+    if not isinstance(data, dict) or data.keys() - {"scope"} != {"billCodes", "filters", "pages"}:
+        raise ValueError("只接受 billCodes、filters、pages 和本地 scope，额外条件请在原报表中核实")
+    base = {}
+    if "scope" in data:
+        check_access(data, identity=base)
+        if not BASE <= data["scope"].keys():
+            raise ValueError("缺少当前查询身份或权限范围")
     codes = data["billCodes"]
     if not isinstance(codes, list) or not codes or not all(
             isinstance(code, str) and code.strip() and code == code.strip() for code in codes):
@@ -127,10 +160,14 @@ def match_list(data):
     scope = None
     counts = None
     headers = set()
-    identity = {}
+    identity = None
     header_only = False
     for page in pages:
-        header_only |= check_access(page, partial=True, identity=identity)
+        # Older pages sometimes repeat only part of the account context. Retain
+        # that binding, but require route and field proofs on every scoped page.
+        observed = base.copy()
+        observed.update((k, v) for k, v in (identity or {}).items() if k in BASE or k == "scope")
+        header_only |= check_access(page, partial=True, identity=observed, filters=filters)
         if page.get("code") not in ("OK", "PARTIAL") or page.get("mode") != mode:
             raise ValueError("清单未成功，按原返回原因处理；权限拒绝时停止该范围")
         coverage = page.get("coverage", {})
@@ -148,10 +185,10 @@ def match_list(data):
         if counts is not None and counts != current:
             blocks.add("跨页覆盖范围变化")
         counts = current
-        if (dimensions or "appliedFilters" in page) and page.get("appliedFilters") != filters:
+        if dimensions and page.get("appliedFilters") != filters:
             raise ValueError("清单回传的筛选范围不一致或缺失")
         paging = page["pagination"]
-        header_only |= check_access(paging, identity=identity)
+        header_only |= check_access(paging, identity=observed, filters=filters)
         number = integer(paging["pageNo"], 1)
         size = integer(paging["pageSize"], 1)
         count = integer(paging["totalCount"], 0)
@@ -161,8 +198,11 @@ def match_list(data):
         if not isinstance(rows, list):
             raise ValueError("单头列表格式无效")
         for row in rows:
-            if check_access(row, row=True, identity=identity):
+            if check_access(row, row=True, identity=observed, filters=filters):
                 headers.add(row["BILL_CODE"])
+        if identity is not None and identity != observed:
+            raise ValueError("跨页身份、入口或可见字段变化，暂停合并")
+        identity = observed
         basis = None if many else page.get("dateBasis")
         if not many:
             if basis is None and rows and all("DATE_BASIS" in r for r in rows):
@@ -203,10 +243,10 @@ def match_list(data):
                 prior = seen_rows[code]
                 if isinstance(prior, dict):
                     prior = seen_rows[code] = {json.dumps(prior, sort_keys=True)}
-                identity = json.dumps(row, sort_keys=True)
-                if identity in prior:
+                row_key = json.dumps(row, sort_keys=True)
+                if row_key in prior:
                     blocks.add("有完全相同的单头记录，需核对重复页或单头身份")
-                prior.add(identity)
+                prior.add(row_key)
             if code in hits:
                 hits[code].append([number, position])
 

@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "查库存、核提单、对账、看趋势。发图先识别，说“照着开”再填草稿，保存前逐张请你确认。",
   "author": {
     "name": "谷神仓储"

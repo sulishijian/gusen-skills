@@ -106,6 +106,15 @@ class Pickup(unittest.TestCase):
         self.assertNotIn("上限", result)
         self.assertNotIn("甲部", json.dumps(result, ensure_ascii=False))
 
+    def test_revoked_fields_or_effect_do_not_yield_a_pickup_ceiling(self):
+        for source in self.data["sources"].values():
+            for flag in (dict(hiddenFields=["行号"]), dict(effective=False),
+                         dict(stateConflict=True), dict(permissions=dict(hiddenFields=["重量"]))):
+                row = source["rows"][0]
+                source["rows"][0] = dict(row, **flag)
+                self.reject(self.data)
+                source["rows"][0] = row
+
     def test_failed_match_cannot_reuse_successful_lines(self):
         stock = {"STOCK_KEY":"K", "GOODS_SUPPLYNUM":"2", "GOODS_SUPPLYWEIGHT":"12",
                  "PARTSNAME_NUMUNIT":"卷", "PARTSNAME_WEIGHTUNIT":"吨"}

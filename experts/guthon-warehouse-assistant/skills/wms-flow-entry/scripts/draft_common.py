@@ -11,15 +11,31 @@ def missing(value):
     return value is None or isinstance(value, str) and value.strip() in PLACEHOLDERS
 
 
+def valid_metadata(item, scope):
+    """Check just the service envelopes. Never interpret a field value as a grant."""
+    if not isinstance(item, dict) or {"orderToken", "confirm"}.intersection(item):
+        return False
+    if (any(item.get(k, v) != v for k, v in scope.items())
+            or any(item.get(k, scope) != scope for k in ("scope", "schemaScope"))):
+        return False
+    flags = ("allowed", "authorized", "permitted", "success", "canDraft", "canView", "scopeVerified")
+    if (any(item.get(k, True) is not True for k in flags)
+            or item.get("denied", False) is not False or item.get("summaryOnly")
+            or item.get("error") or item.get("errorCode")
+            or str(item.get("code", "OK")).strip().upper() not in ("OK", "SUCCESS")
+            or str(item.get("status", "OK")).strip().upper() not in ("OK", "SUCCESS", "SCHEMA_READY")
+            or str(item.get("access", "")).strip().upper() in ("SUMMARY", "DENIED", "FORBIDDEN", "NONE")):
+        return False
+    return all(valid_metadata(item[k], scope)
+               for k in ("permissions", "context", "coverage") if k in item)
+
+
 def same_scope(job):
     scope = job.get("scope")
     schema = job.get("schema")
     return (isinstance(scope, dict) and set(scope) == {"project", "account", "org", "epoch"}
             and all(isinstance(s, str) and s.strip() for s in scope.values())
-            and job.get("schemaScope") == scope and isinstance(schema, dict)
-            and schema.get("denied", False) is False
-            and all(schema.get(flag, True) is True for flag in
-                    ("allowed", "authorized", "permitted", "success", "canDraft")))
+            and job.get("schemaScope") == scope and valid_metadata(schema, scope))
 
 
 class Clarify(ValueError):
@@ -56,10 +72,14 @@ def take_edits(job, keys, limit):
     if not (isinstance(edits, list) and 0 < len(edits) <= limit
             and all(isinstance(e, dict) and set(e) == keys for e in edits)):
         raise ValueError("修改范围或格式不正确")
+    return base, edits, fill_only
+
+
+def check_column(edits):
+    # Ask nothing about the old draft before checking identity, form and variant.
     first = edits[0]
     if any(e["field"] != first["field"] or e.get("group") != first.get("group") for e in edits):
         raise Clarify("要统一修改哪个明细区的哪一项？")
-    return base, edits, fill_only
 
 
 def replace_cells(rows, indices, edits, allowed, fill_only=False):
