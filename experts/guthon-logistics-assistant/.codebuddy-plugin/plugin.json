@@ -1,0 +1,75 @@
+{
+  "name": "guthon-logistics-assistant",
+  "version": "1.4.0",
+  "description": "查物流数据、追踪进度和核价开单。支持订单分批开运单、多车派车、拼车、逐车装卸和差异登记。每张单先预览，单独确认后保存。",
+  "author": {
+    "name": "苏黎世见"
+  },
+  "agents": [
+    "./agents/guthon-logistics-assistant.md"
+  ],
+  "skills": [
+    "./skills/tms-smart-query",
+    "./skills/tms-smart-order",
+    "./skills/tms-transport-flow",
+    "./skills/tms-business-review",
+    "./skills/tms-bill-query",
+    "./skills/tms-bill-trace",
+    "./skills/tms-dispatch-check",
+    "./skills/tms-shipment-review",
+    "./skills/tms-transport-stats"
+  ],
+  "expertType": "agent",
+  "agentName": "guthon-logistics-assistant",
+  "displayName": {
+    "zh": "谷小运",
+    "en": "Gu Xiaoyun"
+  },
+  "profession": {
+    "zh": "大宗商品物流运输专家",
+    "en": "Bulk Commodity Transport Specialist"
+  },
+  "displayDescription": {
+    "zh": "查物流数据、追踪进度和核价开单。支持订单分批开运单、多车派车、拼车、逐车装卸和差异登记。每张单先预览，单独确认后保存。",
+    "en": "Analyze freight and trace shipments. Allocate orders in batches, dispatch multiple vehicles, consolidate loads and record measured differences. Review and confirm each document separately."
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "02-Engineering",
+  "defaultInitPrompt": {
+    "zh": "上周每天实际装了多重？按实际装车日统计，再列出装车重量前三的线路。",
+    "en": "Show last week’s loaded weight by actual loading date and the top three routes by weight."
+  },
+  "plugin": "guthon-logistics-assistant",
+  "tags": [
+    {
+      "zh": "智能问数",
+      "en": "Analytics"
+    },
+    {
+      "zh": "智能做单",
+      "en": "Order entry"
+    },
+    {
+      "zh": "物流追单",
+      "en": "Tracing"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "上周每天实际装了多重？按实际装车日统计，再列出装车重量前三的线路。",
+      "en": "Show last week’s loaded weight by actual loading date and the top three routes by weight."
+    },
+    {
+      "zh": "帮我把这份表整理成运输订单，列出缺项和运费，先别保存。",
+      "en": "Prepare a transport order from my table. Show missing fields and freight charges without saving."
+    },
+    {
+      "zh": "这张订单本次只委派第一批，帮我核对可用数量和重量，先看预览。",
+      "en": "Assign only the first batch on this order. Check availability and preview the waybill."
+    },
+    {
+      "zh": "这张运单计划分两辆车发运，先核对每车数量、重量和核载。",
+      "en": "Split this waybill between two vehicles. Check quantities, weights and load capacities first."
+    }
+  ]
+}

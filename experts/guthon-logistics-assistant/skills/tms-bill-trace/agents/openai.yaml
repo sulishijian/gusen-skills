@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流追单"
+  short_description: "按直接关联双向追查物流订单、运单、派车单和装运单，识别拆分、拼车和断点。"
+  default_prompt: "使用 $tms-bill-trace 沿着这张物流订单查到对应的派车和装运记录。"

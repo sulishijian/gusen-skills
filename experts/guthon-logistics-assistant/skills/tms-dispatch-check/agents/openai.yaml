@@ -1,0 +1,4 @@
+interface:
+  display_name: "派车核对"
+  short_description: "按派车单和车辆明细核对路线、计划与实装差额，列出发车前仍需确认的项目。"
+  default_prompt: "使用 $tms-dispatch-check 逐车核对这张派车单的计划、实装和交接待办。"

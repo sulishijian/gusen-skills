@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流统计与交班"
+  short_description: "按单据业务日核对物流张数和日趋势，分清已登记、未完成和关闭，整理交班清单。"
+  default_prompt: "使用 $tms-transport-stats 本月每天开了多少张派车单，哪天最多？"
