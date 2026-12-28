@@ -112,6 +112,13 @@ def parse(description, terms):
     if len(options) > 1:
         return dict(output, 状态="分界待核", 读法示例=options, 确认问题=clarification(options))
     fields = options[0]
+    if "规格" in fields:
+        spec = fields["规格"].translate(FULLWIDTH).upper()
+        sizes = re.findall(NUMBER, spec)
+        # 只检查已识别的尺寸，不触碰牌号、卷号、原始精度或全角写法。
+        if any(not size.strip("0.") for size in sizes) or re.search(r"[CL]\s*[X×*✕]", spec):
+            return dict(output, 状态="规格待核", 读法示例=options,
+                        确认问题=f"请核对原件上的规格「{fields['规格']}」。")
     if set(fields) == {"材质"} and fields["材质"].isdigit():
         return dict(output, 状态="孤立数字待核", 读法示例=options)
     return dict(output, 状态="已拆分", 字段=fields)

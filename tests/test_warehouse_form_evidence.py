@@ -176,6 +176,9 @@ class FormEvidenceTests(unittest.TestCase):
         self.assertTrue(plan(form)["question"])
         self.assertTrue(check(flow)["editAccepted"])
         for patch in (dict(code="E_PERMISSION_DENIED"), dict(code=403), dict(errorCode="FORBIDDEN"),
+                      dict(canViewDetail=False), dict(permissions={"detailVisible": False}),
+                      dict(context={"detailHidden": True}), dict(coverage={"scopeIncomplete": True}),
+                      dict(filtersVerified=False), dict(scopeVerified=False),
                       dict(permissions={"canDraft": False}), dict(permissions={"status": "DENIED"}),
                       dict(permissions={"allowed": True, "authorized": False}),
                       dict(coverage={"permissions": {"denied": True}}),
@@ -195,6 +198,8 @@ class FormEvidenceTests(unittest.TestCase):
     def test_flow_asks_upstream_first_and_blocks_old_scope_before_clarification(self):
         task = job()
         task["draft"] = dict(stage="ENTER", header={}, lines=[])
+        self.assertEqual(check(task["draft"])["question"], "这批货按什么方式入库？")
+        task["draft"]["header"]["entryType"] = "收货入库"
         self.assertEqual(check(task["draft"])["question"], "这次按哪张收货通知办理？")
         task["schema"] = dict(status="schema_ready", protocol="FLOW1", stage="ENTER", billType="F")
         first = dict(rowId="1", field="spec", before=None, value="样例")

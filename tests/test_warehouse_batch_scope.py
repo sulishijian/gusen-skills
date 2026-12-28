@@ -17,6 +17,8 @@ CAP = {"pageId": "BATCH", "operation": "BATCH", "maxRequests": 50,
        "maxTotalPageSize": 1000, "defaultPageSize": 1}
 ROUTE = {"pageId": "P", "menuId": "M", "variant": "V", "permissionVersion": "v1", "schemaVersion": "s1"}
 COLUMNS = ["DETAIL_ID", "GOODS_NUM"]
+MANY = {"operation": "FIND_MANY", "pageId": "BILLS", "match": "EXACT",
+        "pagination": "GLOBAL", "maxCodes": 100, "pageSize": 100}
 
 
 def detail(code, number=1, count=1, **evidence):
@@ -42,6 +44,67 @@ def page(number):
 
 
 class BatchScopeTests(unittest.TestCase):
+    def test_52_rows_use_one_typed_lookup_with_original_positions(self):
+        unique = ["01", "1", "Ab", "ab"] + [f"Test-{n}" for n in range(46)]
+        rows = [*unique, "01", "ab"]
+        group, = prepare({"findMany": MANY, "billtypeCode": "T", "billCodes": rows})
+        self.assertEqual(group["sourceIndices"][0], [1, 51])
+        self.assertEqual(group["sourceIndices"][3], [4, 52])
+        args = group["arguments"]
+        self.assertEqual((args["operation"], args["pageNo"], args["pageSize"]), ("FIND_MANY", "1", "100"))
+        self.assertEqual(json.loads(args["filters"]), {"billtypeCode": "T", "billCodes": unique})
+        response = {**page(1), "coverage": {"visibleTypes": 1, "queriedTypes": 1},
+                    "pagination": {"pageNo": 1, "pageSize": 100, "totalCount": 1, "hasMore": False}}
+        data = {"billtypeCode": "T", "billCodes": rows, "filters": args["filters"], "pages": [response]}
+        self.assertEqual(match_list(data)["按不同单号统计"], {"已定位": 1, "本范围未命中": 49})
+        for selector in ({}, {"billtypeCode": "U"}):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                match_list({**data, "filters": {"billCodes": unique, **selector}})
+        for gap in ({"code": "PARTIAL"}, {"coverage": {"visibleTypes": 59, "queriedTypes": 59}}):
+            report = match_list({**data, "pages": [{**response, **gap}]})
+            self.assertEqual(report["按不同单号统计"], {"有候选待核": 1, "待核": 49})
+            self.assertEqual(report["下一组页码"], [])
+
+    def test_find_many_preserves_type_and_rejects_downgrades(self):
+        data = {"findMany": {**MANY, "maxCodes": 2}, "billtypeCode": "T", "billCodes": ["a", "b", "c", "a"]}
+        groups = prepare(data)
+        self.assertEqual([json.loads(g["arguments"]["filters"]) for g in groups],
+                         [{"billtypeCode": "T", "billCodes": ["a", "b"]},
+                          {"billtypeCode": "T", "billCodes": ["c"]}])
+        self.assertEqual([g["sourceIndices"] for g in groups], [[[1, 4], [2]], [[3]]])
+        with self.assertRaises(ValueError):
+            prepare({"findMany": MANY, "billCodes": ["a"]})
+        for change in ({"billtypeCode": ""}, {"operation": "DETAIL"}, {"billCodes": [" a"]},
+                       {"billCodes": ["😀" * 65]}, {"warehouseCode": "01"}, {"batch": CAP}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prepare({**data, **change})
+        for change in ({"pageId": "BATCH"}, {"operation": "SAVE"}, {"match": "LIKE"},
+                       {"access": "SUMMARY"}, {"permissions": {"hiddenFields": ["BILL_CODE"]}},
+                       {"coverage": {"partial": True}}, {"permissions": {"canViewHeader": False}},
+                       {"permissions": {"hiddenFields": ["billCode"]}}, {"revoked": True}, {"expired": True},
+                       {"maxCodes": 0}, {"maxFilterLength": 2}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prepare({**data, "findMany": {**MANY, **change}})
+
+    def test_warehouse_filter_requires_visible_identity_fields(self):
+        filters = {"billtypeCode": "T", "warehouseCode": "01", "orgCode": "01",
+                   "startDate": "2026-12-01", "endDate": "2026-12-31"}
+        part = {"mode": "LIST", "code": "OK", "dateBasis": "BILL_DATE", "appliedFilters": filters,
+                "pagination": {"pageNo": 1, "pageSize": 1, "totalCount": 1},
+                "items": [{"BILL_CODE": "a", "BILL_TYPE_CODE": "T", "BILL_DATE": "2026-12-01",
+                           "WAREHOUSE_CODE": "01", "ORG_CODE": "01"}]}
+        data = {"scope": SCOPE, "billCodes": ["a"], "filters": filters, "pages": [part]}
+        self.assertTrue(match_list(data)["清单取齐"])
+        for field in ("ORG_CODE", "WAREHOUSE_CODE", "warehouseCode", "orgCode"):
+            denied = {"hiddenFields": [field]}
+            with self.assertRaises(ValueError):
+                prepare({"batch": {**CAP, "orgCode": True, "warehouseCode": True, **denied},
+                         "requests": [{"pageId": "BILLS", "operation": "LIST", "filters": filters}]})
+            for change in ({"scope": {**SCOPE, **denied}}, {"pages": [{**part, "permissions": denied}]},
+                           {"pages": [{**part, "items": [{**part["items"][0], **denied}]}]}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    match_list({**data, **change})
+
     def test_partial_batch_code_never_waives_explicit_coverage_gaps(self):
         denied = {"status": "error", "code": "E_PERMISSION_DENIED"}
         for step in (turn(detail("01"), detail("02")), turn(detail("01"), denied)):

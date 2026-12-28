@@ -6,8 +6,8 @@ from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 
-from plan_batch import (detail_restricted, field_set, permission_layers, require_fields, strict_json,
-                        verified_scope)
+from plan_batch import (detail_restricted, field_set, header_fields, incomplete, permission_layers,
+                        require_fields, strict_json, verified_scope)
 
 
 BASE = {"project", "account", "org", "epoch"}
@@ -17,7 +17,7 @@ FIELDS = {"visibleFields", "hiddenFields"}
 VERIFIED = {"scopeVerified", "filtersVerified"}
 
 
-def check_identity(item, identity, detail):
+def check_identity(item, identity, detail, filters):
     """Local evidence only. Never add these fields to the MCP request."""
     sources = [item]
     if "scope" in item:
@@ -40,7 +40,7 @@ def check_identity(item, identity, detail):
             fields = field_set(source[key])
             if identity.setdefault(key, fields) != fields:
                 raise ValueError("可见字段范围变化")
-        require_fields(source, {"DETAIL_ID"} if detail else {"BILL_CODE", "BILL_TYPE_CODE"})
+        require_fields(source, {"DETAIL_ID"} if detail else header_fields(filters))
 
 
 def check_access(item, *, row=False, partial=False, detail=False, identity=None, filters=None):
@@ -48,7 +48,7 @@ def check_access(item, *, row=False, partial=False, detail=False, identity=None,
     if not isinstance(item, dict):
         raise ValueError("单据回包格式错误")
     if identity is not None:
-        check_identity(item, identity, detail)
+        check_identity(item, identity, detail, filters)
     if filters is not None:
         for key in ("filters", "appliedFilters"):
             if key in item:
@@ -74,13 +74,6 @@ def check_access(item, *, row=False, partial=False, detail=False, identity=None,
         if layer in item:
             header_only |= check_access(item[layer], detail=detail, partial=partial, identity=identity, filters=filters)
     return header_only
-
-
-def incomplete(item):
-    return (item.get("complete", True) is not True or item.get("partial") or item.get("truncated")
-            or item.get("queriedTypes") != item.get("visibleTypes")
-            or item.get("unavailableTypes", []) != [] or str(item.get("status", "")).upper() == "PARTIAL"
-            or item.get("code") == "PARTIAL")
 
 
 def integer(value, minimum):
@@ -110,13 +103,8 @@ def check_date(row, basis, start, end):
 
 
 def match_list(data):
-    if not isinstance(data, dict) or data.keys() - {"scope"} != {"billCodes", "filters", "pages"}:
-        raise ValueError("只接受 billCodes、filters、pages 和本地 scope，额外条件请在原报表中核实")
-    base = {}
-    if "scope" in data:
-        check_access(data, identity=base)
-        if not BASE <= data["scope"].keys():
-            raise ValueError("缺少当前查询身份或权限范围")
+    if not isinstance(data, dict) or data.keys() - {"scope", "billtypeCode"} != {"billCodes", "filters", "pages"}:
+        raise ValueError("只接受 billCodes、filters、pages 和本地 scope、billtypeCode，额外条件请在原报表中核实")
     codes = data["billCodes"]
     if not isinstance(codes, list) or not codes or not all(
             isinstance(code, str) and code.strip() and code == code.strip() for code in codes):
@@ -127,10 +115,17 @@ def match_list(data):
         filters = strict_json(filters)
     if not isinstance(filters, dict):
         raise ValueError("请提供实际清单筛选对象")
+    base = {}
+    if "scope" in data:
+        check_access({"scope": data["scope"]}, identity=base, filters=filters)
+        if not BASE <= data["scope"].keys():
+            raise ValueError("缺少当前查询身份或权限范围")
     many = "billCodes" in filters
     dimensions = {}
     mode = "FIND_MANY" if many else "LIST"
     bill_type = filters.get("billtypeCode")
+    if "billtypeCode" in data and (not bill_type or data["billtypeCode"] != bill_type):
+        raise ValueError("查询未保留已确认的单据类型")
     if not many or "billtypeCode" in filters:
         if not isinstance(bill_type, str) or not bill_type.strip() or bill_type != bill_type.strip():
             raise ValueError("请核对类型编码")

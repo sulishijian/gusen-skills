@@ -62,6 +62,8 @@ def validate(package, manifest):
                for lang in ("zh", "en")):
         raise ValueError("默认问题须与首条快捷问题的中英文一致")
     agent = (package / "agents" / f"{name}.md").read_text(encoding="utf-8")
+    if "本包版本 " + manifest["version"] + "。" not in agent or "谷小仓 " + manifest["version"] + "”" not in agent:
+        raise ValueError("先将专家入口自报的版本与插件清单对齐")
     header = agent.split("\n---\n", 1)[0].splitlines()
     registered = [line[4:] for line in header if line.startswith("  - ")]
     actual = sorted(p.name for p in (package / "skills").iterdir() if p.is_dir())

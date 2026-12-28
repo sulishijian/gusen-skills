@@ -206,6 +206,20 @@ class FieldIndex:
             return self.catalog
         return sorted(wanted, key=lambda i: self.catalog[i][0])
 
+    def opening_label(self, required_only):
+        """Offer one clear starting point, without presenting an optional field as mandatory."""
+        for ident, (_, field) in self.catalog.items():
+            label = field.get("FIELD_NAME")
+            if (not isinstance(label, str) or not LABEL.fullmatch(label)
+                    or self.labels.get(label) != ident or field.get("hasDefault")):
+                continue
+            if required_only:
+                if field["required"]:
+                    return label
+            elif field.get("inputKind") == "reference" or field.get("linked"):
+                return label
+        return ""
+
 
 def prompt(item, label):
     """Use only the visible field caption. Never copy a value, code or hidden label."""
@@ -213,6 +227,8 @@ def prompt(item, label):
         return ""
     if item["issue"] == "缺少明细":
         area = "明细" if item["group"] == "lines" else "附加明细"
+        if label:
+            return f"还需至少{item['shortage']}行{area}，下一行的{label}填什么？"
         return f"还需至少{item['shortage']}行{area}，要补哪些？"
     where = "" if item["group"] == "header" else f"第{item['row']}行的"
     if item["issue"] == "本行没有有效值":
@@ -235,6 +251,7 @@ class Review:
         self.first, self.rank, self.question = None, 3, ""
         self.has_content = False
         self.header_defaults = []
+        self.opening = ""
 
     def add(self, bucket, group, row, field, issue, label=None, order=2, ask=True, **info):
         self.counts[bucket] += 1
@@ -294,6 +311,8 @@ class Review:
         first = unmapped[0] if unmapped else self.first
         checked = complete and self.has_content and not self.counts["verify"]
         empty = not self.has_content and not first and not self.counts["verify"]
+        if empty and self.opening:
+            self.question = f"这次有对应的{self.opening}吗？"
         status = "draft_checked" if checked else "draft_only"
         return dict(self.items, status="needs_review" if first else status,
                     counts=self.counts, truncated=any(n > MAX_ITEMS for n in self.counts.values()),
@@ -423,9 +442,12 @@ def plan(job):
             require(row_count <= MAX_ROWS and (not rows or fields))
         field_count += len(fields)
         compiled = FieldIndex(fields, rich)
+        if rich and group == "header" and not schema.get("partial"):
+            review.opening = compiled.opening_label(required_only=False)
         if len(rows) < minimum:
             review.add("missingOrInvalid", group, 0, "", "缺少明细", minimum=minimum,
-                       shortage=minimum - len(rows), ask=compiled.can_fill)
+                       shortage=minimum - len(rows), ask=compiled.can_fill,
+                       label=compiled.opening_label(required_only=True))
         by_name = draft.get("fieldMode") == "labels"
         for number, row in enumerate(rows, 0 if group == 'header' else 1):
             inspect_row(review, group, number, row, compiled, rich, by_name)

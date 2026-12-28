@@ -8,6 +8,38 @@ from decimal import Decimal, InvalidOperation, localcontext
 
 
 SCOPE_COLUMNS = {"warehouseCode": "WAREHOUSE_CODE", "orgCode": "ORG_CODE"}
+IDENTITY = {"project", "connection", "account", "org", "member", "department", "role", "epoch",
+            "permissionVersion"}
+
+
+def source_fields(report):
+    """Every tuple describes one required field and its equivalent source names."""
+    scope = [(key, name) for key, name in SCOPE_COLUMNS.items() if key in report]
+    if "points" in report:
+        return scope + [("points", "value"), ("unit",)]
+    if "trendPages" in report:
+        return scope + [("PERIOD_START",), ("PERIOD_END",), ("BILL_COUNT",)]
+    fields = scope + [("group", "BILL_TYPE_CODE"), ("date", report.get("dateBasis", "BILL_DATE"))]
+    metric = report["metric"]
+    if metric == "bills":
+        return fields + [("id", "BILL_CODE")]
+    quantity = metric == "quantity"
+    return fields + [("id", "DETAIL_ID"), ("unit", "PARTSNAME_NUMUNIT" if quantity else "PARTSNAME_WEIGHTUNIT"),
+                     ("value", metric, "GOODS_NUM" if quantity else "GOODS_WEIGHT")]
+
+
+def check_fields(layer, fields):
+    for key in ("visibleFields", "hiddenFields"):
+        if key not in layer:
+            continue
+        names = layer[key]
+        if not isinstance(names, list) or any(not isinstance(v, str) or not v or v != v.strip() for v in names):
+            raise ValueError("统计字段权限格式不明")
+        actual = {v.casefold() for v in names}
+        for aliases in fields:
+            found = any(v.casefold() in actual for v in aliases)
+            if found != (key == "visibleFields"):
+                raise ValueError("本次统计所需字段不可见")
 
 
 def load_report(path):
@@ -23,24 +55,29 @@ def access(item):
     return str(item.get("access", "detail")).strip().lower()
 
 
-def check_source(item, *, detail=False, row=False, raw=False):
+def check_source(item, *, detail=False, row=False, raw=False, fields=(), identity=None):
     """An explicit denial always wins over cached values or a nominal OK."""
     if not isinstance(item, dict):
         raise ValueError("请核对统计数据来源")
-    flags = ("success", "allowed", "authorized", "canView", "permitted", "queryable", "complete", "verified")
+    flags = ("success", "allowed", "authorized", "canView", "permitted", "queryable", "complete", "verified",
+             "scopeVerified", "filtersVerified", "canViewSummary")
     if detail:
-        flags += ("canViewDetail", "detailAllowed")
-    if raw and (access(item) == "summary" or item.get("summaryOnly") or item.get("canViewHeader", True) is not True):
+        flags += ("canViewDetail", "detailAllowed", "detailVisible")
+    if raw and (access(item) == "summary" or item.get("summaryOnly", False) is not False
+                or item.get("canViewHeader", True) is not True):
         raise ValueError("仅有汇总权限时不能使用原始行")
     status = str(item.get("status", "OK")).strip().upper()
     code = str(item.get("code", "OK")).strip().upper()
     coverage = item.get("coverage", {})
     if (any(item.get(k, True) is not True for k in flags)
-            or any(item.get(k) for k in ("error", "denied", "partial", "truncated", "unavailableTypes"))
+            or (detail and item.get("detailHidden", False) is not False)
+            or any(item.get(k, False) is not False for k in ("scopeIncomplete", "revoked", "expired"))
+            or any(item.get(k) for k in ("error", "denied", "partial", "truncated", "unavailableTypes", "missingPages"))
             or code not in ("OK", "SUCCESS")
             or (not row and status not in ("OK", "SUCCESS"))
             or status in ("FAILED", "ERROR", "PARTIAL", "DENIED", "FORBIDDEN", "UNAUTHORIZED",
-                          "E_PERMISSION_DENIED", "PERMISSION_DENIED", "401", "403", "无权限", "无权")
+                          "E_PERMISSION_DENIED", "PERMISSION_DENIED", "401", "403", "无权限", "无权", "权限不足",
+                          "E_REPORT_SCOPE", "REPORT_SCOPE_UNAVAILABLE", "REVOKED", "EXPIRED")
             or access(item) not in (("detail",) if detail else ("detail", "summary", "header"))
             or not isinstance(coverage, dict) or coverage.get("complete", True) is not True
             or coverage.get("partial") or coverage.get("unavailableTypes")
@@ -49,9 +86,19 @@ def check_source(item, *, detail=False, row=False, raw=False):
                                                 or type(coverage.get("visibleTypes")) is not int))
             or coverage.get("queriedTypes") != coverage.get("visibleTypes")):
         raise ValueError("当前统计权限、返回状态或覆盖未核实，不能用旧结果计算")
-    for key in ("coverage", "permissions"):
+    check_fields(item, fields)
+    if identity is None:
+        identity = {}
+    for key in IDENTITY.intersection(item):
+        value = item[key]
+        if (not isinstance(value, str) or not value or value.strip() != value
+                or identity.setdefault(key, value) != value):
+            raise ValueError("当前项目、账号或授权范围已变化，请重新核实")
+    for key in ("coverage", "permissions", "pagination", "scope"):
+        if key == "scope" and isinstance(item.get(key), str):
+            continue  # Display label, never evidence of current permissions.
         if key in item:
-            check_source(item[key], detail=detail, raw=raw)
+            check_source(item[key], detail=detail, raw=raw, fields=fields, identity=identity)
 
 
 def _scope_filters(report):
@@ -87,14 +134,14 @@ def periods(start, end, grain):
         first = last + timedelta(days=1)
 
 
-def _trend_counts(pages, expected, basis, positions):
+def _trend_counts(pages, expected, basis, positions, evidence):
     """Accept one complete, ordered set of sparse TREND pages for one bill type."""
     if not isinstance(pages, list) or not pages:
         raise ValueError("缺少趋势页，无法确认未返回的期间是否为零")
     counts = [0] * len(positions)
     signature, previous, seen = None, -1, 0
     for number, page in enumerate(pages, 1):
-        check_source(page)
+        check_source(page, **evidence)
         if (not isinstance(page, dict) or page.get("code") != "OK" or page.get("mode") != "TREND"
                 or page.get("appliedFilters") != expected or page.get("dateBasis") != basis
                 or not isinstance(page.get("dateField"), str) or not page["dateField"].strip()):
@@ -107,7 +154,6 @@ def _trend_counts(pages, expected, basis, positions):
         window, items = page.get("pagination"), page.get("items")
         if not isinstance(window, dict) or not isinstance(items, list):
             raise ValueError("缺少趋势分页或统计结果")
-        check_source(window)
         no, size, total = (window.get(k) for k in ("pageNo", "pageSize", "totalCount"))
         if (any(type(i) is not int for i in (no, size, total)) or no != number
                 or not 1 <= size <= 100 or not 0 <= total <= len(positions)):
@@ -118,7 +164,7 @@ def _trend_counts(pages, expected, basis, positions):
                 or len(items) != min(size, total - seen) or window.get("hasMore") is not (seen + len(items) < total)):
             raise ValueError("趋势重复、提前结束或总数变化")
         for row in items:
-            check_source(row, row=True)
+            check_source(row, row=True, **evidence)
             index = positions.get((row.get("PERIOD_START"), row.get("PERIOD_END")), -1)
             count = row.get("BILL_COUNT")
             if index <= previous or type(count) is not int or count <= 0:
@@ -131,10 +177,12 @@ def _trend_counts(pages, expected, basis, positions):
     return counts
 
 
-def _trend_panels(report):
+def _trend_panels(report, evidence):
     valid = {"kind", "title", "scope", "start", "end", "metric", "grain", "dateBasis",
              "warehouseCode", "orgCode", "trendPages", "access", "canExport", "exportAllowed", "authorized",
-             "permissions", "summaryOnly"}
+             "permissions", "summaryOnly", "scopeVerified", "filtersVerified", "scopeIncomplete",
+             "visibleFields", "hiddenFields", "canViewHeader", "canViewDetail", "detailAllowed",
+             "detailVisible", "detailHidden", "exportDenied", "canViewSummary"} | IDENTITY
     if report.keys() - valid or report.get("metric") != "bills":
         raise ValueError("趋势页仅支持张数，不能混入明细或其他筛选")
     basis = report.get("dateBasis")
@@ -158,23 +206,27 @@ def _trend_panels(report):
                 or label in series or code.upper() in codes):
             raise ValueError("趋势组名称和单据类型编码须各自唯一")
         codes.add(code.upper())
-        series[label] = _trend_counts(group["pages"], dict(filters, billtypeCode=code), basis, positions)
+        series[label] = _trend_counts(group["pages"], dict(filters, billtypeCode=code), basis, positions, evidence)
     return [{"unit": "张", "labels": labels, "series": series}]
 
 
 def aggregate(report):
     """Group source rows by business, original unit and clipped calendar period."""
-    if not isinstance(report, dict) or report.get("dateBasis", "BILL_DATE") not in ("BILL_DATE", "SYSTEM_DATE"):
+    if not isinstance(report, dict) or "points" in report or ("rows" in report) == ("trendPages" in report):
+        raise ValueError("请提供单一的趋势页或授权行来源")
+    if report.get("dateBasis", "BILL_DATE") not in ("BILL_DATE", "SYSTEM_DATE"):
         raise ValueError("请核对统计日期口径")
-    check_source(report, detail="rows" in report and report.get("metric") != "bills", raw="rows" in report)
+    evidence = dict(detail="rows" in report and report.get("metric") != "bills", raw="rows" in report,
+                    fields=source_fields(report), identity={})
+    check_source(report, **evidence)
     with localcontext() as context:
         context.prec = 64
-        return _aggregate(report)
+        return _aggregate(report, evidence)
 
 
-def _aggregate(report):
+def _aggregate(report, evidence):
     if "trendPages" in report:
-        return _trend_panels(report)
+        return _trend_panels(report, evidence)
     start, end = calendar_date(report["start"]), calendar_date(report["end"])
     groups, metric, gaps = report["groups"], report["metric"], report["gaps"]
     if not isinstance(groups, list) or not groups or not all(
@@ -196,7 +248,7 @@ def _aggregate(report):
     seen = {}
     units = {"张"} if metric == "bills" else set()
     for row in report["rows"]:
-        check_source(row, detail=metric != "bills", row=True, raw=True)
+        check_source(row, row=True, **evidence)
         basis = report.get("dateBasis", "BILL_DATE")
         if row.get("DATE_BASIS", basis) != basis or row.get("dateBasis", basis) != basis:
             raise ValueError("统计行日期口径不一致")
