@@ -10,6 +10,20 @@ period = runpy.run_path(str(ROOT / "skills/wms-work-planning/scripts/periods.py"
 
 
 class Periods(unittest.TestCase):
+    def test_colloquial_dates_and_mixed_numbers(self):
+        for term, normalized in (
+            ("昨儿个", "昨天"), ("昨儿呢。", "昨天"), ("前儿个", "前天"),
+            ("上礼拜", "上周"), ("上星期", "上周"), ("这星期", "本周"), ("这礼拜", "本周"),
+            ("上个月底", "上月末"), ("本月较上月同期", "本月比上月同期"),
+            ("近7天比前七天", "近七天比前七天"), ("近两周跟前2周比", "近两周比前两周"),
+            ("今儿个比昨儿个", "今天比昨天"),
+        ):
+            with self.subTest(term=term):
+                self.assertEqual(period(term, "2024-03-31"), period(normalized, "2024-03-31"))
+        for term in ("近7天比前六天", "近两周比前2天", "近七七天比前七七天", "昨儿个，不对今天", "上礼拜的晚班"):
+            with self.subTest(term=term), self.assertRaises(ValueError):
+                period(term, "2024-03-31")
+
     def test_employee_followups_and_boundaries(self):
         for label, start, end in [
             ("昨天呢？", "2025-12-31", "2025-12-31"), ("前儿", "2025-12-30", "2025-12-30"),

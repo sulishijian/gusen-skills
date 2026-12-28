@@ -6,7 +6,7 @@ from decimal import Decimal
 from html import escape
 from pathlib import Path
 
-from aggregate import check_source, load_report
+from aggregate import check_source, load_report, source_fields
 from summarize import changes, length_note, overview, timelines
 
 
@@ -164,7 +164,8 @@ def draw(panel, kind, grain=None):
 
 
 def check_export(item):
-    if any(item.get(k, True) is not True for k in ("canExport", "exportAllowed")):
+    if (not isinstance(item, dict) or any(item.get(k, True) is not True for k in ("canExport", "exportAllowed"))
+            or item.get("exportDenied", False) is not False):
         raise ValueError("当前范围未获准导出")
     for key in ("rows", "trendPages", "pages", "items"):
         for child in item.get(key, []):
@@ -172,6 +173,8 @@ def check_export(item):
     for key in ("coverage", "pagination", "permissions"):
         if key in item:
             check_export(item[key])
+    if isinstance(item.get("scope"), dict):
+        check_export(item["scope"])
 
 
 def comparison_panel(panel, slices, windows):
@@ -201,7 +204,7 @@ def comparison_panel(panel, slices, windows):
 
 
 def render(report):
-    check_source(report)
+    check_source(report, fields=source_fields(report) if isinstance(report, dict) and "points" in report else ())
     check_export(report)
     if not any(src.get(key) is True for src in (report, report.get("permissions", {}))
                for key in ("canExport", "exportAllowed")):

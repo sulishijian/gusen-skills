@@ -36,7 +36,14 @@ def permission_layers(item):
 
 def verified_scope(item):
     return (item.get("scopeVerified", True) is True and item.get("filtersVerified", True) is True
-            and item.get("scopeIncomplete", False) is False)
+            and all(item.get(k, False) is False for k in ("scopeIncomplete", "revoked", "expired")))
+
+
+def incomplete(item):
+    return (item.get("complete", True) is not True or item.get("partial") or item.get("truncated")
+            or item.get("queriedTypes") != item.get("visibleTypes")
+            or item.get("unavailableTypes", []) != [] or str(item.get("status", "")).upper() == "PARTIAL"
+            or item.get("code") == "PARTIAL")
 
 
 def detail_restricted(item):
@@ -47,7 +54,18 @@ def detail_restricted(item):
 def field_set(raw):
     if not isinstance(raw, list) or any(not isinstance(v, str) or not v or v.strip() != v for v in raw):
         raise ValueError("请核实本次字段范围")
-    return frozenset(raw)
+    aliases = {"warehouseCode": "WAREHOUSE_CODE", "orgCode": "ORG_CODE", "billCode": "BILL_CODE",
+               "billtypeCode": "BILL_TYPE_CODE", "billTypeCode": "BILL_TYPE_CODE", "detailId": "DETAIL_ID"}
+    return frozenset(aliases.get(name, name) for name in raw)
+
+
+def header_fields(filters):
+    required = {"BILL_CODE", "BILL_TYPE_CODE"}
+    if filters and "warehouseCode" in filters:
+        required.add("WAREHOUSE_CODE")
+    if filters and "orgCode" in filters:
+        required.add("ORG_CODE")
+    return required
 
 
 def require_fields(layer, fields):
@@ -82,6 +100,12 @@ def check_dates(start, end):
         raise ValueError("请核对查询日期和先后顺序")
 
 
+def check_value(key, value):
+    limit = 100 if key == "billtypeCode" else 128
+    if not isinstance(value, str) or not value or value.strip() != value or utf16_length(value) > limit:
+        raise ValueError(f"请核对 {key} 的有效长度和首尾空格")
+
+
 def check_bill(operation, filters, cap):
     operations = cap.get("billOperations", ["FIND", "DETAIL", "LIST", "SUM"])
     if not isinstance(operations, list) or operation not in operations:
@@ -103,9 +127,7 @@ def check_bill(operation, filters, cap):
     if not required <= filters.keys() <= required | optional:
         raise ValueError("单据条件缺失或有当前操作不支持的筛选")
     for key, value in filters.items():
-        limit = 100 if key == "billtypeCode" else 128
-        if not isinstance(value, str) or not value or value.strip() != value or utf16_length(value) > limit:
-            raise ValueError(f"请核对 {key} 的有效长度和首尾空格")
+        check_value(key, value)
     if "startDate" in required:
         check_dates(filters["startDate"], filters["endDate"])
 
@@ -122,7 +144,8 @@ def check_item(item, default_size, cap, page_limit):
     for layer in permission_layers(cap):
         access = str(layer.get("access", "DETAIL")).upper()
         summary = access == "SUMMARY" or layer.get("summaryOnly", False) is not False
-        if ((summary and operation not in ("SUM", "TREND"))
+        if ((operation in ("SUM", "TREND") and layer.get("canViewSummary", True) is not True)
+                or (summary and operation not in ("SUM", "TREND"))
                 or (operation not in ("SUM", "TREND") and layer.get("canViewHeader", True) is not True)
                 or (operation in ("DETAIL", "REPORT", "QUERY") and
                     (access != "DETAIL" or detail_restricted(layer)))):
@@ -130,7 +153,7 @@ def check_item(item, default_size, cap, page_limit):
         if operation == "DETAIL":
             require_fields(layer, {"DETAIL_ID"})
         elif operation in ("FIND", "LIST"):
-            require_fields(layer, {"BILL_CODE", "BILL_TYPE_CODE"})
+            require_fields(layer, header_fields(filters))
     if page == "BILLS":
         check_bill(operation, filters, cap)
     else:
@@ -157,20 +180,72 @@ def compact(value, *, sort_keys=False):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=sort_keys)
 
 
-def prepare(data):
-    if not isinstance(data, dict):
-        raise ValueError("请提供批量参数对象")
-    cap = data.get("batch")
-    if not isinstance(cap, dict) or cap.get("pageId") != "BATCH" or cap.get("operation") != "BATCH":
-        raise ValueError("当前连接未声明兼容的 BATCH")
+def check_capability(cap):
     for layer in permission_layers(cap):
         if (any(layer.get(k, True) is not True for k in
                 ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
-                or not verified_scope(layer) or layer.get("code", "OK") not in ("OK", "SUCCESS")
+                or not verified_scope(layer) or incomplete(layer) or layer.get("code", "OK") not in ("OK", "SUCCESS")
                 or layer.get("denied") or layer.get("error")
                 or str(layer.get("status", "OK")).upper() not in ("OK", "SUCCESS")
                 or str(layer.get("access", "DETAIL")).upper() not in ("HEADER", "DETAIL", "SUMMARY")):
             raise ValueError("当前连接不允许批量查询")
+
+
+def code_positions(codes):
+    if not isinstance(codes, list) or not codes:
+        raise ValueError("billCodes 要求非空单号数组")
+    positions = {}
+    for i, code in enumerate(codes, 1):
+        if not isinstance(code, str):
+            raise ValueError("请用字符串提供完整单号")
+        positions.setdefault(code, []).append(i)
+    return positions
+
+
+def plan_headers(data):
+    """One verified bill type and exact codes. Never fall back to an untyped search."""
+    cap = data["findMany"]
+    if (data.keys() - {"operation"} != {"findMany", "billCodes", "billtypeCode"}
+            or data.get("operation", "FIND_MANY") != "FIND_MANY" or not isinstance(cap, dict)
+            or cap.get("operation") != "FIND_MANY" or cap.get("pageId") != "BILLS"
+            or cap.get("match") != "EXACT" or cap.get("pagination") != "GLOBAL"):
+        raise ValueError("请核对单种、单号和 FIND_MANY 能力")
+    check_capability(cap)
+    for layer in permission_layers(cap):
+        if (str(layer.get("access", "")).upper() == "SUMMARY" or layer.get("summaryOnly", False) is not False
+                or layer.get("canViewHeader", True) is not True):
+            raise ValueError("当前权限不可查单头")
+        require_fields(layer, {"BILL_CODE", "BILL_TYPE_CODE"})
+    limit = min(100, positive(cap.get("maxCodes"), "maxCodes"))
+    size = min(100, positive(cap.get("pageSize"), "pageSize"))
+    check_value("billtypeCode", data["billtypeCode"])
+    positions = code_positions(data["billCodes"])
+    codes = list(positions)
+    for code in codes:
+        check_value("billCode", code)
+    batches = []
+    for offset in range(0, len(codes), limit):
+        group = codes[offset:offset + limit]
+        filters = compact({"billtypeCode": data["billtypeCode"], "billCodes": group})
+        if "maxFilterLength" in cap and utf16_length(filters) > positive(cap["maxFilterLength"], "maxFilterLength"):
+            raise ValueError("单头筛选长度超限，请按原单种缩小批次")
+        args = {"pageId": "BILLS", "operation": "FIND_MANY", "filters": filters, "pageNo": "1", "pageSize": str(size)}
+        entry = {"offset": offset, "arguments": args}
+        if len(codes) < len(data["billCodes"]):
+            entry["sourceIndices"] = [positions[code] for code in group]
+        batches.append(entry)
+    return batches
+
+
+def prepare(data):
+    if not isinstance(data, dict):
+        raise ValueError("请提供批量参数对象")
+    if "findMany" in data:
+        return plan_headers(data)
+    cap = data.get("batch")
+    if not isinstance(cap, dict) or cap.get("pageId") != "BATCH" or cap.get("operation") != "BATCH":
+        raise ValueError("当前连接未声明兼容的 BATCH")
+    check_capability(cap)
     limit = min(50, positive(cap.get("maxRequests"), "maxRequests"))
     budget = min(1000, positive(cap.get("maxTotalPageSize"), "maxTotalPageSize"))
     page_limit = min(100, positive(cap.get("maxPageSize", 100), "maxPageSize"))
@@ -183,13 +258,7 @@ def prepare(data):
         if data.keys() - allowed:
             raise ValueError("按单号组批有额外条件，请改用 requests 保留完整筛选")
         # All other criteria are shared. Validate and serialize each exact code only once.
-        codes = data["billCodes"]
-        if not isinstance(codes, list):
-            raise ValueError("billCodes 要求单号数组")
-        for position, code in enumerate(codes, 1):
-            if not isinstance(code, str):
-                raise ValueError("请用字符串提供完整单号")
-            sources.setdefault(code, []).append(position)
+        sources = code_positions(data["billCodes"])
         requests = bill_requests({**data, "billCodes": list(sources)})
     else:
         if data.keys() != {"batch", "requests"}:

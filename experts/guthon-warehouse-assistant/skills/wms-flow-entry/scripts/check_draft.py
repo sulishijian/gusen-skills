@@ -9,14 +9,15 @@ shared = run_path(str(Path(__file__).with_name("draft_common.py")))
 missing = shared["missing"]
 MAX_LINES = 50
 
-# These are the legacy adapter's parameters. Dynamic forms are handled in plan_draft.py.
-SOURCE = {
-    "FORECAST": "",
-    "RECEIVING": "入库预报",
-    "ENTER": "收货通知",
-    "OCONSIGN": "客户提单",
-    "OWNEROUT": "发货通知",
+# Stage names belong to the FLOW1 protocol. Bill type codes are project specific.
+UPSTREAM = {
+    "FORECAST": ("", ""),
+    "RECEIVING": ("FORECAST", "入库预报"),
+    "ENTER": ("RECEIVING", "收货通知"),
+    "OCONSIGN": ("OFORECAST", "客户提单"),
+    "OWNEROUT": ("OCONSIGN", "发货通知"),
 }
+SOURCE = {stage: label for stage, (_, label) in UPSTREAM.items()}
 ACTUAL = {"ENTER", "OWNEROUT"}
 INBOUND = {"FORECAST", "RECEIVING", "ENTER"}
 ENTRY_TYPES = {"RECEIVING": "预报入库", "ENTER": "收货入库"}
@@ -38,9 +39,15 @@ MASS = {"吨", "千克", "公斤", "克", "斤", "磅", "公吨", "t", "kg", "g"
 COUNT = {"卷", "件", "根", "张", "支", "捆", "箱", "包", "台", "只", "个", "托", "块", "袋", "桶", "米", "套"}
 
 
-def contract(stage):
-    header = HEAD + (("sourceNo",) if SOURCE[stage] else ())
-    line = LINE + (("sourceBatch",) if SOURCE[stage] else ())
+def ordinary_receiving(data):
+    return (data["stage"] == "RECEIVING" and isinstance(data["header"], dict)
+            and data["header"].get("entryType") == "普通入库")
+
+
+def contract(stage, ordinary=False):
+    linked = SOURCE[stage] and not ordinary
+    header = HEAD + (("sourceNo",) if linked else ())
+    line = LINE + (("sourceBatch",) if linked else ())
     # note is private scratch text. Never forward it as an adapter parameter.
     allowed_head = set(header) | {"note"}
     allowed_line = set(line) | {"coil"}
@@ -55,9 +62,16 @@ def contract(stage):
 
 def question_for(issues, stage, lines):
     """Ask for one business fact. Technical mapping and identity checks stay internal."""
+    if stage in ENTRY_TYPES and any(i["field"] == "entryType" for i in issues):
+        return "这次收货按什么方式办？" if stage == "RECEIVING" else "这批货按什么方式入库？"
     # The upstream document can supply the owner, warehouse and available batches.
     if SOURCE[stage] and any(i["field"] == "sourceNo" and i["row"] == 0
                              and i["reason"] == "缺失或待核" for i in issues):
+        # A stage alone cannot establish that the employee has an upstream bill.
+        if stage in ("OCONSIGN", "OWNEROUT") and not any(
+                isinstance(row, dict) and not missing(row.get("sourceBatch")) for row in lines):
+            action = "发货" if stage == "OCONSIGN" else "实提"
+            return f"这次{action}是按已有单据办，还是直接选库存？"
         return f"这次按哪张{SOURCE[stage]}办理？"
     # Keep issue positions for programmatic edits. Only a unique, unambiguous
     # numeric rowId can stand for an original line in an employee question.
@@ -84,6 +98,9 @@ def question_for(issues, stage, lines):
             return f"{label(issue['otherRow'])}和{label(row)}是两笔不同的货，还是重复录入了？"
         if reason == "按卷计数不能有小数":
             return f"{prefix}数量含小数，分切后按什么单位计量？"
+        if reason == "实绩日期不能在未来":
+            action = "收货" if stage == "ENTER" else "提货"
+            return f"这笔货实际是哪天{action}的？"
         if reason == "本环节不接收此字段" or key in ("companyCode", "warehouseCode", "rowId"):
             continue
         if key == "sourceNo":
@@ -91,10 +108,8 @@ def question_for(issues, stage, lines):
         if key == "evidence":
             action = "收货" if stage == "ENTER" else "提货"
             return f"本次实际{action}以什么凭据或现场确认为准？"
-        if key == "entryType":
-            return f"这笔业务是按{ENTRY_TYPES[stage]}办理吗？"
         if key == "complete":
-            return "这张来源单已经完结了吗？"
+            return "这张收货通知要按未完成办理吗？" if stage == "RECEIVING" else "这张来源单已经完结了吗？"
         if reason == "整单单位不一致":
             return f"{prefix}{LABELS[key]}与前面不同，整单按什么单位核对？"
         if key in LABELS:
@@ -121,13 +136,15 @@ def positive(value):
 
 
 class Draft:
-    def __init__(self, stage):
+    def __init__(self, stage, ordinary=False):
         self.stage = stage
-        self.header, self.line = contract(stage)
+        self.ordinary = ordinary
+        self.header, self.line = contract(stage, ordinary)
         self.issues = []
         self.handoff = []
         self.totals = {"quantity": {}, "weight": {}}
         self.seen = {}
+        self.same_reference = False
 
     def flag(self, row, key, reason, **extra):
         self.issues.append(dict(row=row, field=key, reason=reason, **extra))
@@ -150,8 +167,11 @@ class Draft:
 
     def check_header(self, head):
         self.validate_fields(0, head, self.header)
+        # Do not steer another method to this adapter's upstream document.
+        self.other_method = (not self.ordinary and not missing(head.get("entryType"))
+                             and head["entryType"] != ENTRY_TYPES.get(self.stage))
         if self.stage in ENTRY_TYPES:
-            if head.get("entryType") != ENTRY_TYPES[self.stage]:
+            if not self.ordinary and head.get("entryType") != ENTRY_TYPES[self.stage]:
                 self.flag(0, "entryType", "请核对业务类别")
             if head.get("complete") != "0":
                 self.flag(0, "complete", "当前流程只接受未完结的来源")
@@ -160,10 +180,14 @@ class Draft:
             try:
                 if not re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}", when):
                     raise ValueError
-                date.fromisoformat(when)
+                business_date = date.fromisoformat(when)
+                if self.stage in ACTUAL and business_date > date.today():
+                    self.flag(0, "billDate", "实绩日期不能在未来")
             except ValueError:
                 self.flag(0, "billDate", "请核实业务日期，格式为 YYYY-MM-DD")
         paper = head.get("paperNo", "")
+        self.same_reference = bool(not self.ordinary and SOURCE[self.stage] and not missing(paper)
+                                   and paper == head.get("sourceNo"))
         if not missing(paper) and not re.fullmatch(r"[A-Za-z0-9一-龥_./-]+", paper):
             self.flag(0, "paperNo", "凭据号有不支持的字符")
         evidence = head.get("evidence")
@@ -221,9 +245,17 @@ class Draft:
         issues = self.issues + self.handoff
         totals = {} if self.issues else {k: {u: format(n, "f") for u, n in values.items()}
                                          for k, values in self.totals.items()}
-        return dict(stage=self.stage, status="needs_review" if issues else "draft_checked",
-                    issues=issues, question=question_for(issues, self.stage, lines), totals=totals,
-                    message="仅作本地草稿核对，未核实档案、来源余量、权限或系统预检，未保存。")
+        out = dict(stage=self.stage, status="needs_review" if issues else "draft_checked",
+                   issues=issues, question=question_for(issues, self.stage, lines), totals=totals,
+                   message="仅作本地草稿核对，未核实档案、来源余量、权限或系统预检，未保存。")
+        if self.ordinary:
+            out["message"] = "仅供普通收货草稿核对，须由当前系统明确开放普通入库后才能预检，未保存。"
+        if self.other_method:
+            out.update(question="", methodReview=True,
+                       message="请按员工指定的方式核对原单和本次系统能力，保留原稿，不改用其他方式，未保存。")
+        if self.same_reference:
+            out["warning"] = "凭据号与来源单号相同，办理前请核对原件和当前项目规则。"
+        return out
 
 
 def checked_edit(job):
@@ -239,6 +271,16 @@ def checked_edit(job):
             and isinstance(data["stage"], str) and data["stage"] in SOURCE and data["stage"] == schema.get("stage")
             and isinstance(data["lines"], list) and len(data["lines"]) <= MAX_LINES):
         raise ValueError("请先核对当前环节、明细和原始凭据")
+    parent, _ = UPSTREAM[data["stage"]]
+    source = schema.get("sourceType")
+    invalid_source = "sourceType" in schema and (
+        not isinstance(source, str) or source != source.strip()
+        or (missing(source) if parent else source != ""))
+    if schema.get("sourceStage", parent) != parent or invalid_source:
+        raise shared["Verify"]("请先核对本单的来源和业务环节，未修改草稿，未保存。")
+    ordinary = ordinary_receiving(data)
+    if ordinary and schema.get("ordinaryReceiving") is not True:
+        raise shared["Verify"]("当前未核实普通收货入口，已保留原稿，未保存。")
     shared["check_column"](edits)
     by_id = {}
     for i, row in enumerate(data["lines"]):
@@ -250,12 +292,14 @@ def checked_edit(job):
     if any(not isinstance(e["rowId"], str) or e["rowId"] not in by_id for e in edits):
         raise shared["Clarify"]("要改原单第几页的哪一行？")
     positions = [by_id[e["rowId"]] for e in edits]
-    allowed = contract(data["stage"])[1][1] - {"rowId", "sourceBatch"}
+    allowed = contract(data["stage"], ordinary)[1][1] - {"rowId", "sourceBatch"}
     lines = shared["replace_cells"](data["lines"], positions, edits, allowed, fill_only)
     candidate = dict(data, lines=lines)
     key = edits[0]["field"]
     touched = {i + 1 for i in positions}
     result = check(candidate)
+    if ordinary and any(i["reason"] == "本环节不接收此字段" for i in result["issues"]):
+        raise shared["Verify"]("普通收货草稿包含不适用的字段，已保留原稿，未保存。")
     unit = MEASURE_UNIT.get(key)
     if unit and len(edits) > 1:
         values = {lines[i].get(unit) for i in positions}
@@ -283,7 +327,7 @@ def check(data):
     stage, lines = data["stage"], data["lines"]
     if not isinstance(stage, str) or stage not in SOURCE or not isinstance(lines, list):
         raise ValueError("环节或明细格式有误")
-    draft = Draft(stage)
+    draft = Draft(stage, ordinary_receiving(data))
     draft.check_header(data["header"])
     if not lines:
         draft.flag(0, "lines", "缺少明细")

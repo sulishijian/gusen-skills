@@ -7,10 +7,12 @@ from datetime import date, timedelta
 
 DAY = timedelta(days=1)
 ALIASES = {"今儿": "今天", "今日": "今天", "昨儿": "昨天", "昨日": "昨天", "前儿": "前天",
-           "这个月": "本月", "这月": "本月", "上个月": "上月", "这周": "本周",
+           "今儿个": "今天", "昨儿个": "昨天", "前儿个": "前天",
+           "这个月": "本月", "这月": "本月", "上个月": "上月", "上个月底": "上月末", "上月底": "上月末",
+           "这周": "本周", "这星期": "本周", "上星期": "上周", "这礼拜": "本周", "上礼拜": "上周",
            "这个星期": "本周", "上个星期": "上周", "这个礼拜": "本周", "上个礼拜": "上周",
            "这个季度": "本季度", "这季度": "本季度", "上个季度": "上季度"}
-ALIASES_RE = re.compile("|".join(ALIASES))
+ALIASES_RE = re.compile("|".join(sorted(ALIASES, key=len, reverse=True)))
 # Each side is a calendar expression, never an arbitrary employee sentence.
 COMPARE = {"今天比昨天": ("今天", "昨天"), "昨天比前天": ("昨天", "前天"),
            "上周比上上周": ("上周", "上上周"), "上月比上上月": ("上月", "上上月"),
@@ -42,18 +44,27 @@ def compare(current, previous):
     return {**current, "baseline": previous, "sameDays": length(current) == length(previous)}
 
 
+def count(word):
+    n = int(word) if word.isascii() else NUMBERS.get(word)
+    if not n:
+        raise ValueError(ASK)
+    return n
+
+
 def period(expression, business_date):
     today = date.fromisoformat(business_date)
     if today.isoformat() != business_date:
         raise ValueError(ASK)
-    term = expression.strip().rstrip("？?").removesuffix("呢").strip()
+    term = expression.strip().rstrip("？?。").removesuffix("呢").strip()
     term = ALIASES_RE.sub(lambda match: ALIASES[match.group()], term)
-    term = re.sub(r"^([^比跟和对]+)(?:跟|和|对比?)([^比跟和对]+)比?$", r"\1比\2", term)
+    term = re.sub(r"^([^比跟和对较]+)(?:跟|和|较|对比?)([^比跟和对较]+)比?$", r"\1比\2", term)
     if term in COMPARE:
         current, prior = COMPARE[term]
         return compare(period(current, business_date), period(prior, business_date))
-    rolling = re.fullmatch(rf"((?:最近|近|过去)({COUNT})(天|周))比前\2\3", term)
+    rolling = re.fullmatch(rf"((?:最近|近|过去)({COUNT})(天|周))比前({COUNT})\3", term)
     if rolling:
+        if count(rolling[2]) != count(rolling[4]):
+            raise ValueError(ASK)
         current = period(rolling[1], business_date)
         first = date.fromisoformat(current["start"])
         return compare(current, span(first - (today - first + DAY), first - DAY))
@@ -90,8 +101,8 @@ def period(expression, business_date):
     match = re.fullmatch(rf"(?:最近|近|过去|上)({COUNT})个?(完整|自然)?(天|周|月)", term)
     if match:
         word, full, unit = match.groups()
-        n = int(word) if word.isascii() else NUMBERS.get(word)
-        if not n or (term.startswith("上") and not full):
+        n = count(word)
+        if term.startswith("上") and not full:
             raise ValueError(ASK)
         if full:
             end = {"月": month, "周": week, "天": today}[unit]

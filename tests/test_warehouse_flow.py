@@ -1,5 +1,6 @@
 """Synthetic, offline draft checks with no WMS access."""
 import json
+from datetime import date, timedelta
 from pathlib import Path
 import runpy
 import subprocess
@@ -14,7 +15,7 @@ check, revise = helpers["check"], helpers["revise"]
 
 def draft(stage="FORECAST"):
     head = dict(company="虚构货主", companyCode="0001", warehouse="虚构仓库", warehouseCode="002",
-                billDate="2028-02-29", paperNo="T-009")
+                billDate="2024-02-29", paperNo="T-009")
     line = dict(rowId="01", product="虚构钢卷", material="Q235", spec="1*1000", origin="演练厂",
                 quantity="1", quantityUnit="卷", weight="0.1", weightUnit="吨", metering="过磅", coil="0001")
     if stage != "FORECAST":
@@ -29,7 +30,193 @@ def draft(stage="FORECAST"):
     return {"stage": stage, "header": head, "lines": [line]}
 
 
+def ordinary_notice():
+    data = draft("FORECAST")
+    data["stage"] = "RECEIVING"
+    data["header"].update(entryType="普通入库", complete="0")
+    return data
+
+
 class FlowTests(unittest.TestCase):
+    def test_explicit_methods_do_not_fall_back_to_a_different_upstream(self):
+        for stage, method in (("RECEIVING", "外部入库"), ("ENTER", "现货入库"),
+                              ("ENTER", "外部入库"), ("OCONSIGN", "普通出库"),
+                              ("OCONSIGN", "汇总发货"), ("OWNEROUT", "汇总出库"),
+                              ("OWNEROUT", "转现"), ("OCONSIGN", "配码"),
+                              ("RECEIVING", "虚构项目新增方式")):
+            data = draft(stage)
+            data["header"]["entryType"] = method
+            data["header"].pop("sourceNo")
+            data["lines"][0].pop("sourceBatch")
+            res = check(data)
+            self.assertEqual(res["status"], "needs_review", method)
+            self.assertTrue(res["methodReview"])
+            self.assertEqual(res["question"], "")
+            self.assertNotIn("哪张", res["message"])
+            self.assertEqual(data["header"]["entryType"], method)
+
+    def test_spot_source_prompt_is_scoped_to_the_known_stage_and_row(self):
+        for stage, parent in (("OCONSIGN", "客户提单"), ("OWNEROUT", "发货通知")):
+            data = draft(stage)
+            del data["header"]["sourceNo"]
+            self.assertIn(parent, check(data)["question"])
+            del data["lines"][0]["sourceBatch"]
+            for lines in (data["lines"], []):
+                result = check(dict(data, lines=lines))
+                self.assertEqual(result["status"], "needs_review")
+                self.assertIn("直接选库存", result["question"])
+                self.assertNotIn(parent, result["question"])
+                self.assertEqual(result["question"].count("？"), 1)
+
+    def test_stock_and_line_operations_cannot_become_flow1_source_orders(self):
+        for stage, modes in (
+                ("OCONSIGN", ("现货物资", "明细发货", "转汇总", "换码", "预过户", "现货贸易提单")),
+                ("OWNEROUT", ("现货出库", "库区位汇总出库", "混堆配码", "磅重出库", "换码")),
+                ("ENTER", ("现货物资", "现货贸易入库", "预报入库", "期转现"))):
+            for mode in modes:
+                data = draft(stage)
+                data["header"]["entryType"] = mode
+                # A previous source in the draft must not cause an automatic fallback.
+                res = check(data)
+                self.assertTrue(res["methodReview"], mode)
+                self.assertEqual(res["status"], "needs_review")
+                self.assertFalse(res["question"])
+                self.assertFalse(res["totals"])
+                self.assertEqual(data["header"]["entryType"], mode)
+
+    def test_missing_method_precedes_assuming_a_source_document(self):
+        for stage in ("RECEIVING", "ENTER"):
+            data = draft(stage)
+            del data["header"]["sourceNo"], data["header"]["entryType"]
+            out = check(data)
+            self.assertEqual(out["status"], "needs_review")
+            self.assertIn("方式", out["question"])
+            self.assertNotIn("哪张", out["question"])
+
+    def test_ordinary_receiving_is_explicit_and_local_only(self):
+        data = ordinary_notice()
+        result = check(data)
+        self.assertEqual(result["status"], "draft_checked")
+        self.assertEqual(result["question"], "")
+        self.assertIn("未保存", result["message"])
+        self.assertIn("才能预检", result["message"])
+        del data["lines"][0]["origin"]
+        self.assertIn("产地", check(data)["question"])
+        for stage in ("ENTER", "FORECAST", "OWNEROUT", "OCONSIGN"):
+            wrong = draft(stage)
+            wrong["header"]["entryType"] = "普通入库"
+            self.assertEqual(check(wrong)["status"], "needs_review")
+
+    def test_ordinary_receiving_never_inherits_sources_even_blank(self):
+        for key in ("sourceNo", "sourceBatch", "sourceType", "sourceQuantity", "sourceWeight",
+                    "evidence", "ordinaryReceiving"):
+            for value in ("", "演练数据"):
+                for where in ("header", "line"):
+                    data = ordinary_notice()
+                    row = data["header"] if where == "header" else data["lines"][0]
+                    row[key] = value
+                    result = check(data)
+                    self.assertEqual(result["status"], "needs_review", (key, where, value))
+                    self.assertEqual(result["totals"], {})
+                    self.assertNotIn("演练数据", str(result))
+        mixed = ordinary_notice()
+        mixed["lines"].append(dict(mixed["lines"][0], rowId="02", coil="02", sourceBatch="0007"))
+        self.assertEqual(check(mixed)["issues"][0]["row"], 2)
+
+    def test_missing_forecast_is_not_an_ordinary_notice(self):
+        for mode in ("", "普通入库 ", "普通", "收货入库"):
+            data = ordinary_notice()
+            data["header"]["entryType"] = mode
+            out = check(data)
+            self.assertEqual(out["status"], "needs_review")
+            if mode:
+                self.assertTrue(out["methodReview"])
+                self.assertEqual(out["question"], "")
+            else:
+                self.assertEqual(out["question"], "这次收货按什么方式办？")
+        data = ordinary_notice()
+        data["header"]["entryType"] = "预报入库"
+        self.assertIn("哪张入库预报", check(data)["question"])
+        for complete in ("", "00", "1"):
+            wrong = ordinary_notice()
+            wrong["header"]["complete"] = complete
+            self.assertEqual([i["field"] for i in check(wrong)["issues"]], ["complete"])
+
+    def test_ordinary_edits_need_current_boolean_capability_and_no_source(self):
+        context = dict(project="P", account="A", org="O", epoch="E")
+        schema = dict(status="schema_ready", protocol="FLOW1", stage="RECEIVING", billType="TEST-R",
+                      sourceStage="FORECAST", sourceType="TEST-F")
+        job = dict(scope=context, schemaScope=dict(context), draft=ordinary_notice(), schema=schema,
+                   edit=dict(rowId="01", field="origin", before="演练厂", value="模拟产地"))
+        for marker in (None, False, 0, 1, "true", "false"):
+            blocked = dict(job, schema=dict(schema, ordinaryReceiving=marker)) if marker is not None else job
+            result = check(blocked)
+            self.assertTrue(result["requiresVerification"])
+            self.assertFalse(result["editAccepted"] or result["confirmationValid"])
+            with self.assertRaises(ValueError):
+                revise(blocked)
+        schema["ordinaryReceiving"] = True
+        ok = check(job)
+        self.assertTrue(ok["editAccepted"] and ok["requiresPreview"])
+        self.assertFalse(ok["confirmationValid"])
+        self.assertEqual(revise(job)["lines"][0]["origin"], "模拟产地")
+        self.assertEqual(job["draft"]["lines"][0]["origin"], "演练厂")
+        attempted = dict(job, edit=dict(rowId="01", field="sourceBatch", before=None, value="B1"))
+        self.assertFalse(check(attempted)["editAccepted"])
+        job["draft"]["header"]["sourceNo"] = ""
+        self.assertFalse(check(job)["editAccepted"])
+
+    def test_matching_paper_and_source_are_a_warning_not_proof_of_invalidity(self):
+        data = draft("ENTER")
+        self.assertNotIn("warning", check(data))
+        data["header"]["sourceNo"] = data["header"]["paperNo"]
+        result = check(data)
+        self.assertIn("核对原件", result["warning"])
+        self.assertEqual(result["status"], "draft_checked")
+        self.assertNotIn(data["header"]["paperNo"], str(result))
+
+    def test_future_date_blocks_actuals_only_and_does_not_replace_the_original_day(self):
+        today = date.today()
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        for stage in ("ENTER", "OWNEROUT", "FORECAST", "RECEIVING", "OCONSIGN"):
+            data = draft(stage)
+            data["header"]["billDate"] = today.isoformat()
+            self.assertEqual(check(data)["status"], "draft_checked")
+            data["header"]["billDate"] = tomorrow
+            out = check(data)
+            self.assertEqual(data["header"]["billDate"], tomorrow)
+            if stage in ("ENTER", "OWNEROUT"):
+                self.assertEqual(out["status"], "needs_review")
+                self.assertEqual([x["field"] for x in out["issues"]], ["billDate"])
+                self.assertEqual(out["totals"], {})
+                self.assertIn("实际", out["question"])
+                self.assertEqual(out["question"].count("？"), 1)
+            else:
+                self.assertEqual(out["status"], "draft_checked")
+
+    def test_flow_upstream_must_match_the_stage_before_edits(self):
+        context = dict(project="P", account="A", org="O", epoch="E")
+        for stage, source in (("ENTER", "RECEIVING"), ("OWNEROUT", "OCONSIGN"),
+                              ("FORECAST", ""), ("RECEIVING", "FORECAST"), ("OCONSIGN", "OFORECAST")):
+            original = draft(stage)
+            schema = dict(status="schema_ready", protocol="FLOW1", stage=stage, billType="CUSTOM",
+                          sourceStage=source, sourceType="LOCAL-CODE" if source else "")
+            job = dict(scope=context, schemaScope=dict(context), draft=original, schema=schema,
+                       edit=dict(rowId="01", field="origin", before="演练厂", value="模拟产地"))
+            self.assertTrue(check(job)["editAccepted"])
+            other = "RECEIVING" if stage == "OWNEROUT" else "OCONSIGN"
+            for change in (dict(sourceStage=other), dict(sourceStage="UNREGISTERED"),
+                           dict(sourceType="" if source else "OTHER")):
+                invalid = dict(job, schema=dict(schema, **change))
+                out = check(invalid)
+                self.assertEqual(out["status"], "needs_review")
+                self.assertFalse(out["editAccepted"] or out["confirmationValid"])
+                self.assertTrue(out["requiresVerification"])
+                self.assertNotIn("模拟产地", str(out))
+                self.assertEqual(original["lines"][0]["origin"], "演练厂")
+                with self.assertRaises(ValueError):
+                    revise(invalid)
+
     def test_fill_blanks_only_cannot_replace_existing_source_weight(self):
         data = draft("ENTER")
         row = data["lines"][0]

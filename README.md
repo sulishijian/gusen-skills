@@ -7,9 +7,10 @@
 | 业务需求 | 技能 | 使用范围 |
 |---|---|---|
 | 按单号找单、查报表、按日期统计单据 | [仓储报表与单据查询](skills/wms/wms-report-query/SKILL.md) | 当前项目和账号可查的报表、单头、物资行 |
+| 查单据审批状态、核对当前步骤能否办理 | [仓储单据审批](skills/wms/wms-bill-action/SKILL.md) | 仅按当前节点与本人权限办理，提交、审核、驳回和弃审分别确认 |
 | 查自己的岗位、库点或最近经办的单据 | [仓储人物画像](skills/wms/wms-person-profile/SKILL.md) | 仅本人，经办记录覆盖近 30 个自然日 |
 | 识别仓储原单、核对明细、纠正误读 | [仓储单据 OCR](skills/wms/wms-document-ocr/SKILL.md) | 从图片、PDF 或已有文本生成识别草稿，保留行号、单位与原件位置 |
-| 根据手工明细、核对表或已核对草稿录单 | [仓储做单](skills/wms/wms-ocr-order-entry/SKILL.md) | 无需原图。按业务需要匹配档案、选批、预检，获授权后按系统能力保存与回查 |
+| 根据手工明细、核对表或已核对草稿录单 | [仓储做单](skills/wms/wms-ocr-order-entry/SKILL.md) | 无需原图。按货源区分待配、现货、引用来源和草稿行操作。只预检时不改行、不保存 |
 | 直接调用指定解析服务、取 Markdown 或续查任务 | [OXR 免费版](skills/wms/wms-oxr/SKILL.md) · [SoMark 正式版](skills/wms/wms-somark/SKILL.md) | 文件会发往 SoMark。免费版仅限非敏感文件，正式版使用账户额度。任务号沿用原入口 |
 | 核实到货差异、破损和库位 | [仓储入库核对清单](skills/wms/wms-inbound-checklist/SKILL.md) | 现场验收与上架交接 |
 | 核对派车、装车和交接情况 | [运输发车前核对清单](skills/tms/tms-dispatch-checklist/SKILL.md) | 按车次和运单列出待办 |
@@ -26,7 +27,7 @@
 从 https://github.com/sulishijian/gusen-skills/tree/main/experts/guthon-warehouse-assistant 整包安装谷小仓。已装先备份再原位更新，保留连接和独立技能，只报版本或错误。
 ```
 
-指令读取 `main` 分支，更新时再发一次。打开谷小仓，选择自己项目的仓储连接，试着问“我能看哪些仓库？”包内包含 7 个公共 Skill 和 11 个专用 Skill，不用逐个安装。
+指令读取 `main` 分支，更新时再发一次。打开谷小仓，选择自己项目的仓储连接，试着问“我能看哪些仓库？”包内包含 8 个公共 Skill 和 11 个专用 Skill，不用逐个安装。
 
 | 我想办的事 | 从这里开始 |
 |---|---|

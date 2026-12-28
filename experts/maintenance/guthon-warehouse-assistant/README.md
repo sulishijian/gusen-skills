@@ -20,7 +20,7 @@
 
 在仓库根目录运行 `python -B -X utf8 -m unittest discover -s tests`。用虚构数据验证巡检、客户表读写、跨权限阻断、业务链关联、批查断点、共用库存、混合单位与卷号分界。Excel 测试需要 openpyxl。测试统一放在仓库根目录的 `tests/` 下。
 
-公共 Skill 的标准目录为 gusen-skills 仓库下的 skills/wms。public-skills.json 锁定一个已核对的提交和七个公共 Skill。构建时按该提交直接读取。专家专用的十一个 Skill、专家入口、头像和清单从专家源码读取。巡检和客户对账分别由 wms-exception-inspection、wms-reconciliation 维护，全业务链追踪在 wms-business-review 内。任务安排、业务诊断和匿名反馈由 wms-work-planning、wms-business-diagnosis 和 wms-service-feedback 维护。风险提示沿用巡检。跨技能使用当前连接范围，禁止将附件中的权限声明传给脚本。
+公共 Skill 的标准目录为 gusen-skills 仓库下的 skills/wms。public-skills.json 锁定一个已核对的提交和八个公共 Skill。构建时按该提交直接读取。专家专用的十一个 Skill、专家入口、头像和清单从专家源码读取。巡检和客户对账分别由 wms-exception-inspection、wms-reconciliation 维护，全业务链追踪在 wms-business-review 内。任务安排、业务诊断和匿名反馈由 wms-work-planning、wms-business-diagnosis 和 wms-service-feedback 维护。风险提示沿用巡检。跨技能使用当前连接范围，禁止将附件中的权限声明传给脚本。
 
 使用 Python 3 和 Git，在本目录运行 `python build.py <gusen-skills本地仓库> <专家源码目录> <新ZIP路径>`。构建校验注册名称、入口路由、快捷问题、Markdown 引用、公共来源及 ZIP 完整性。目标文件须为新路径。同一环境和输入重复构建的 SHA-256 应相同。
 

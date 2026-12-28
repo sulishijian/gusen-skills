@@ -98,9 +98,14 @@ class SkillTests(unittest.TestCase):
         self.assertCountEqual(agent["skills"], [p.name for p in BUNDLED])
 
     def test_bundled_copies_match_sources(self):
-        public = {"wms-oxr", "wms-report-query", "wms-ocr-order-entry", "wms-document-ocr",
-                  "wms-somark", "wms-person-profile", "wms-inbound-checklist"}
-        for name in public | {s.name for s in BUNDLED if (ROOT / "skills/wms" / s.name).is_dir()}:
+        lock = ROOT / "experts/maintenance/guthon-warehouse-assistant/public-skills.json"
+        config = json.loads(lock.read_text(encoding="utf-8"))
+        self.assertRegex(config["commit"], r"^[0-9a-f]{40}$")
+        public = set(config["skills"])
+        self.assertEqual(len(public), len(config["skills"]))
+        shared = {s.name for s in BUNDLED if (ROOT / "skills/wms" / s.name).is_dir()}
+        self.assertEqual(public, shared)
+        for name in public:
             with self.subTest(skill=name):
                 source = ROOT / "skills/wms" / name
                 bundled = EXPERT / "skills" / name

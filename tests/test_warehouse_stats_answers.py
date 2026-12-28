@@ -24,6 +24,77 @@ def sample(relative, block=1):
 
 
 class EmployeeStatistics(unittest.TestCase):
+    def test_withdrawn_detail_or_scope_blocks_even_cached_duplicates_and_html(self):
+        day = "2024-02-29"
+        row = dict(group="入库", date=day, id="D1", unit="吨", value="3.456", WAREHOUSE_CODE="01", ORG_CODE="A")
+        report = dict(kind="line", title="示例", scope="本库", canExport=True, start=day, end=day,
+                      metric="weight", groups=["入库"], grain="day", gaps=[], warehouseCode="01", orgCode="A",
+                      permissions=dict(project="P", account="U", epoch="current"), rows=[row])
+        for restriction in (dict(canViewSummary=False), dict(detailVisible=False), dict(detailHidden=True), dict(scopeVerified=False),
+                            dict(scopeIncomplete=True), dict(filtersVerified=False), dict(hiddenFields=["WAREHOUSE_CODE"]),
+                            dict(hiddenFields=["warehouseCode"]), dict(hiddenFields=["orgCode"]),
+                            dict(hiddenFields=["GOODS_WEIGHT"]), dict(hiddenFields=["value"]),
+                            dict(hiddenFields=["DETAIL_ID"]), dict(visibleFields=["value", "unit"]),
+                            dict(visibleFields="value"), dict(visibleFields=[None]), dict(scopeVerified=1),
+                            dict(scopeIncomplete=0), dict(detailHidden=None), dict(revoked=True), dict(expired=True),
+                            dict(scope=dict(epoch="old")), dict(account="other"), dict(project="other")):
+            for item in (restriction, dict(permissions=restriction), dict(coverage=dict(permissions=restriction))):
+                for call in (summarize, render):
+                    with self.subTest(mark=item, fn=call.__name__), self.assertRaises(ValueError):
+                        call(dict(report, rows=[row, dict(row, **item)]))
+        report["permissions"].update(visibleFields=["id", "group", "date", "unit", "value", "warehouseCode", "ORG_CODE"],
+                                     hiddenFields=["GOODS_NUM"])
+        self.assertIn("3.456", render(report))
+        with self.assertRaises(ValueError):
+            aggregate(dict(report, points=[["入库", 1]]))
+        for flag in (dict(permissions=dict(exportAllowed=False)), dict(scope=dict(canExport=False)),
+                     dict(exportDenied=True)):
+            obj = dict(report, rows=[dict(row, **flag)])
+            self.assertEqual(summarize(obj)["分组"][0]["合计"], "3.456")
+            with self.assertRaises(ValueError):
+                render(obj)
+
+    def test_summary_can_still_use_authorized_totals_but_not_hidden_fields_or_mixed_scopes(self):
+        self.page.update(permissions=dict(detailHidden=True, access="SUMMARY", epoch="current"))
+        self.report.update(detailVisible=False, canViewHeader=False, summaryOnly=True)
+        self.assertEqual(self.answer()["合计"], "6")
+        for target, denied in ((self.page["pagination"], dict(filtersVerified=False)),
+                               (self.page["coverage"], dict(scopeIncomplete=True)),
+                               (self.page["items"][0], dict(hiddenFields=["BILL_COUNT"])),
+                               (self.page["items"][1], dict(scope=dict(epoch="old")))):
+            target["permissions"] = denied
+            for call in (summarize, render):
+                with self.subTest(mark=denied, fn=call.__name__), self.assertRaises(ValueError):
+                    call(self.report)
+            del target["permissions"]
+        point = dict(kind="bar", title="业务", scope="本库", unit="张", points=[["入库", 1]], canExport=True)
+        self.assertIn("<td>1</td>", render(dict(point, access="summary", detailHidden=True)))
+        for denied in (dict(scopeVerified=False), dict(hiddenFields=["points"]), dict(revoked=True),
+                       dict(canViewSummary=False)):
+            with self.assertRaises(ValueError):
+                render(dict(point, permissions=denied))
+
+    def test_scoped_trends_obey_explicit_summary_and_warehouse_denials(self):
+        self.report["warehouseCode"] = "01"
+        self.page["appliedFilters"]["warehouseCode"] = "01"
+        self.assertEqual(self.answer()["合计"], "6")
+        for flags in ({"canViewSummary": False}, {"hiddenFields": ["WAREHOUSE_CODE"]}):
+            self.page["permissions"] = flags
+            for call in (summarize, render):
+                with self.subTest(flags=flags, call=call.__name__), self.assertRaises(ValueError):
+                    call(self.report)
+
+    def test_no_file_created_on_contradictory_permissions(self):
+        self.page["items"][1]["permissions"] = dict(filtersVerified=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = Path(tmp) / "source.json", Path(tmp) / "chart.html"
+            src.write_text(json.dumps(self.report), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", "-X", "utf8",
+                                     str(SKILLS / "wms-warehouse-stats/scripts/render_chart.py"), str(src), str(dest)],
+                                    capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(dest.exists())
+
     def test_restricted_page_and_nested_permissions(self):
         raw = dict(start="2024-02-01", end="2024-02-01", grain="day", metric="bills", groups=["单"],
                    gaps=[], rows=[dict(id="1", group="单", date="2024-02-01")])

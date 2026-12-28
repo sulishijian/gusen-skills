@@ -18,9 +18,11 @@ def valid_metadata(item, scope):
     if (any(item.get(k, v) != v for k, v in scope.items())
             or any(item.get(k, scope) != scope for k in ("scope", "schemaScope"))):
         return False
-    flags = ("allowed", "authorized", "permitted", "success", "canDraft", "canView", "scopeVerified")
+    flags = ("allowed", "authorized", "permitted", "success", "canDraft", "canView", "scopeVerified",
+             "filtersVerified", "canViewDetail", "detailVisible")
     if (any(item.get(k, True) is not True for k in flags)
-            or item.get("denied", False) is not False or item.get("summaryOnly")
+            or any(item.get(k, False) is not False
+                   for k in ("denied", "summaryOnly", "scopeIncomplete", "detailHidden"))
             or item.get("error") or item.get("errorCode")
             or str(item.get("code", "OK")).strip().upper() not in ("OK", "SUCCESS")
             or str(item.get("status", "OK")).strip().upper() not in ("OK", "SUCCESS", "SCHEMA_READY")

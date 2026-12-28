@@ -1,7 +1,8 @@
 {
   "repository": "sulishijian/gusen-skills",
-  "commit": "31a9dad4852fccb7917d72a349a5be090e9e0b7d",
+  "commit": "bbfcfb7c71a708d944f2bf6f072370d2581beeed",
   "skills": [
+    "wms-bill-action",
     "wms-document-ocr",
     "wms-inbound-checklist",
     "wms-ocr-order-entry",

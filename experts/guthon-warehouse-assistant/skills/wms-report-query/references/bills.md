@@ -32,15 +32,21 @@
 
 支持 `BILLS` 的连接先查 `{"pageId":"BILLS","operation":"SCHEMA"}`。回包顶层有 `findMany.operation=FIND_MANY` 时优先使用。需逐单分页、混合请求，或只声明批量 FIND 时，按下文合为 BATCH，不逐单调用。旧版无批查时用 `FIND`，或在类型与日期已确认时用 `LIST` 精确核号。拒绝或失败不换入口重试。
 
-按已知类型分组，未知类型单独一组并省略 `billtypeCode`。组内按首次出现顺序去重，保留所有原行映射、大小写和前导零。每批 1–100 个完整单号字符串，遵守更小的 `maxCodes`。
+按单种分组。指定名称而编码未知，仍要限定类型。连接已验证支持精确全称且名称唯一时可以全称作为 `filters.billtypeCode`，否则先定向取码。比如查“入库预报”，用下例核对目录，完整分页后取唯一全称匹配且可按单号查的 `billTypeCode`。无匹配或不唯一时停下确认。仅员工确实未限定类型、对象已确定为单号且允许跨类型时才省略 `billtypeCode`。
+
+```json
+{"pageId":"BILLS","operation":"CATALOG","filters":"{\"billtypeCode\":\"入库预报\"}","pageNo":"1","pageSize":"100"}
+```
+
+在对话内按首次出现顺序去重，保留所有原行映射、大小写和前导零。每批 1–100 个完整单号字符串，遵守更小的 `maxCodes`。不启动命令或生成中间文件。
 
 ```json
 {"pageId":"BILLS","operation":"FIND_MANY","filters":"{\"billCodes\":[\"0001\",\"Ab02\",\"ab02\"],\"billtypeCode\":\"示例类型编码\"}","pageNo":"1","pageSize":"100"}
 ```
 
-整批共用全局分页，默认每页 100 条。保持筛选与页大小，按 `pagination.hasMore` 续页，核对累计条数与 `pagination.totalCount`。取齐且覆盖完整后才能判本范围未命中。`PARTIAL`、缺页、重复页或总数矛盾只报已见候选，其余待核。
+整批共用全局分页，默认每页 100 条。保持筛选与页大小，按 `pagination.hasMore` 续页，核对累计条数与 `pagination.totalCount`。取齐且覆盖完整后才能判本范围未命中。`PARTIAL`、缺页、重复页或总数矛盾只报已见候选，其余待核。不可切换到 BATCH、逐号查询、跨单种或查明细来消除覆盖缺口。
 
-按 `items` 的 `BILL_CODE` 和 `BILL_TYPE_CODE` 精确回填原行，禁止按位置配对。跨页同号多条列候选待选。有额外范围限定但批查无法保留时不走此批查。批查仅返回单头，物资行按选定单据查 `DETAIL`。
+按 `items` 的 `BILL_CODE` 和 `BILL_TYPE_CODE` 精确回填原行，传全称时核对 `BILL_TYPE_NAME` 或已核编码，禁止按位置配对。跨页同号多条列候选待选。有额外范围限定但批查无法保留时不走此批查。批查仅返回单头，物资行按选定单据查 `DETAIL`。
 
 ## 批查明细与续页
 
