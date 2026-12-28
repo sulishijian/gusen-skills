@@ -17,7 +17,7 @@
 以下三类操作都在 `wms.smartOrderEntry` 内。内层对象只序列化一次放入顶层字符串 `request`。每次必带 `operation` 和本次表单的 `billType`、`version`、原 `variant`（有才带）。先只传这些字段查对应能力。核回包类型、版本、`entryTypes`、本次预检操作和限制。Stock 和 Link 要求 `schema_ready`。行操作另核 `line_schema` 和 `actions`。表单可见、目录有单种、选项有中文名都不能代替权限与实际校验。
 
 - 按所选入口的 headerFields、lineFields 和方式说明取值。基础 `header` 为当前允许的 `entryType` 和已核实的 `company`、`companyCode`、`warehouse`、`warehouseCode`。基础 `lines` 每行有唯一 `rowId`、正数 `quantity`、`weight`、`quantityUnit`、`weightUnit`。值用文本，保留前导零，物资资料指 product、material、spec、origin。
-- 仅 `previewStock`、`previewLink` 在基础单头加业务日期 `billDate` 和本次独立凭据 `paperNo`。1 至 50 行，同货主、同仓库、同单位，不能擅拆或补造编号。引用上游时凭据与来源分别核实。下列各项再按该方式增减字段。不要混传通用表单、身份、权限、附件或按钮参数。
+- 仅 `previewStock`、`previewLink` 在基础单头加业务日期 `billDate` 和本次独立凭据 `paperNo`（业务日 YYYY-MM-DD 不晚于当天，凭据号 1 至 30 位汉字、字母、数字或 `_./-`，不能截断）。1 至 50 行，同货主、同仓库、同单位，不能擅拆或补造编号。引用上游时凭据与来源分别核实。下列各项再按该方式增减字段。不要混传通用表单、身份、权限、附件或按钮参数。
 
 ## 按来源或档案办理
 
@@ -25,7 +25,7 @@
 
 | 员工意图 | 单头类别与预检要点 |
 |---|---|
-| 先开客户提单需求，之后再配卷 | 客户提单的明细发货。paperNo 用客户提单号，另带 validUntil。行加物资资料和 metering。不选库存，不传卷号、码单，不承诺可供或已锁货 |
+| 先开客户提单需求，之后再配卷 | 客户提单的明细发货。paperNo 用客户提单号，另带 validUntil，不能早于当天。数量为正整数，重量最多四位小数。行加物资资料和 metering。不选库存，不传卷号、码单，不承诺可供或已锁货 |
 | 直接把新到的货记入库，不走通知 | 入库单的现货入库。按实收录新货，不选在库旧码，不传核销 |
 | 按外部入库单或卸船单办 | 先分开收货通知还是实收入库。通知核扩展接口、卸船入库。实收核扩展接口、卸船中转入库、欧冶入库等。预报直入仅在入库单明确开放预报入库时使用 |
 | 外部待出库或卸船发货 | 发货通知核扩展接口或卸船发货。行加原批次和已核现货 stockCode。外部待发货不能改作待出库 |
@@ -43,12 +43,14 @@
 | 现货转给另一家或先做过户预报 | 两者核现货物资及不同受让方 toCompany、toCompanyCode。正式过户核 feeDirection 为原货主或新货主，预报另核 validUntil。过户不自动开一出一入 |
 | 调拨出库 | 现货物资。加不同调入仓 toWarehouse、toWarehouseCode 和当前 allotTypes 允许的 allotType。不代办调入 |
 
+外部收货和外部入库同一来源批次只用一次。按正整数件数，件重同时结清或均有余额。有卷号按整卷整行，实收与核销不一致回原页面核实。
+
 ## 本人未保存的草稿行
 
 查 `lineSchema`，核 `draftOnly=true`。不能拿已保存单号直接改行。用 `previewLine` 传本次 `action`、基础单头和明细，不传日期或凭据。行加 `mode`、物资资料及适用的卷号、库区位。区分单头 entryType 和行性质 mode。手动或过户选一行，手动指定目标 targetKey，自动不指定。自动和磅重核完整范围，不超过当前 maxRows 和 30 行。
 
-- 转现、自动转现、转汇总从配货行开始。转汇总核目标汇总批，不带卷号。换码从现货物资行开始，保留原 stockKey，核不同的目标码及原批次限制。
-- 配码、自动配码从汇总物资行核 summaryBatch。代理发货配码另核原货主 originalCompany、originalCompanyCode 和代理汇总物资行。混堆配码核混堆物资、summaryBatch、blendBatch、发货 zone、location 和实际 pdaZone、pdaLocation。少一项就停，不代办移库。
-- 磅重入库核实收行，磅重出库核现货物资行及 stockKey。按整稿逐行核 poundNo、poundQuantity、poundWeight 和原件重，重量单位为吨。员工提供的磅单值不能说成系统过磅记录已核验。
+- 转现、自动转现、转汇总从配货行开始，不带 summaryBatch。转汇总核目标汇总批，不带卷号。换码从现货物资行开始，保留原 stockKey，核不同的目标码及原批次限制。
+- 配码、自动配码从汇总物资行核 summaryBatch。客户提单手工配码仅限代理发货，另核原货主 originalCompany、originalCompanyCode。行用 mode=代理汇总物资、targetKey 传目标汇总批，不带 summaryBatch、stockKey、blendBatch、coil。混堆配码核混堆物资、summaryBatch、blendBatch、发货 zone、location 和实际 pdaZone、pdaLocation。两处库区位须不同，少一项就停，不代办移库。
+- 磅重入库核实收行，磅重出库核现货物资行及 stockKey。不传 targetKey、summaryBatch、blendBatch，zone 和 location 须成对。按整稿逐行核 poundNo、poundQuantity、poundWeight 和原件重，重量单位为吨。员工提供的磅单值不能说成系统过磅记录已核验。
 
 只在 `line_previewed` 时比对 before、lines、moveLines，按原行及拆分项复核数量重量、归属和库位影响。磅重另列差异。失败或部分匹配保留全稿，未应用不替换。**只预检到这里结束**，不能把明细试算当整单成功。需要另行办理时按[保存与回查](receipt.md)核实。
