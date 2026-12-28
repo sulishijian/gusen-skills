@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流查单"
+  short_description: "按物流员工当前权限核对订单、运单、派车单和装运单的单头、明细与清单。"
+  default_prompt: "使用 $tms-bill-query 查一下这张物流订单的状态和物资明细。"

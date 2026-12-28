@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流智能问数"
+  short_description: "按业务日期统计物流张数和重量，查趋势、承运单位排行和两期增减。"
+  default_prompt: "使用 $tms-smart-query 查上周每天登记的装运单装车重量，和前一周相比增减多少？"

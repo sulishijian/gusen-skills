@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流智能做单"
+  short_description: "按描述、截图或表格填运输订单，核对运价，逐单预览确认后保存并回查。"
+  default_prompt: "使用 $tms-smart-order 按这张表整理一张运输订单，先核对运费和缺项，暂不保存。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流分批做单"
+  short_description: "分批开运单，按车配载、拼车，核对分次过磅和装卸差异后逐单确认。"
+  default_prompt: "使用 $tms-transport-flow 把这张运单按我提供的车牌和载重分给两辆车，先核对每车分配和余量。"

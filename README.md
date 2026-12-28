@@ -37,6 +37,18 @@
 
 维护者可查看[专家目录](experts/guthon-warehouse-assistant/)、[打包与测试说明](experts/maintenance/guthon-warehouse-assistant/README.md)和[业务手册](experts/guthon-warehouse-assistant/skills/wms-business-review/references/业务手册.md)。安装时保留隐藏的 `.codebuddy-plugin/plugin.json`、`agents/`、`avatars/` 和 `skills/`。固定版本时使用指定提交的完整专家目录。
 
+## [谷小运 · WorkBuddy 物流运输专家](experts/guthon-logistics-assistant/README.md)
+
+“上周每天装了多少吨？”“这张订单还剩多少没委派？”谷小运按当前项目和账号权限查物流数据、追踪单据，也能分批开运单、多车派车、拼车和登记分批装卸。实装和实卸有差异时，分别核对数量和重量。每一步先预览，逐单确认后才保存。
+
+把下面一行发给 WorkBuddy，安装或更新谷小运。
+
+```text
+从 https://github.com/sulishijian/gusen-skills/tree/main/experts/guthon-logistics-assistant 整包安装谷小运。已装先备份再原位更新，保留连接和独立技能，只报版本或错误。
+```
+
+打开谷小运，选择已授权的 GME 物流运输连接。整包包含 9 个技能，安装不会增加数据权限或操作权限。
+
 ## 从「仓储识图做单」升级
 
 原安装目录 `wms-ocr-order-entry` 更新后显示为「仓储做单」。需要识图的用户另装 `wms-document-ocr`。两项可单独使用。

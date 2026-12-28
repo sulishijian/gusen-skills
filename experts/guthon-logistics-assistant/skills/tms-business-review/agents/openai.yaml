@@ -1,0 +1,4 @@
+interface:
+  display_name: "物流业务核对"
+  short_description: "区分审批、履约、委派余额和装卸时间，按本人权限核对物流业务差异。"
+  default_prompt: "使用 $tms-business-review 核对订单显示已完成但明细仍有差异的原因。"

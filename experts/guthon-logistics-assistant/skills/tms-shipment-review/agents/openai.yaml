@@ -1,0 +1,4 @@
+interface:
+  display_name: "装卸差异核对"
+  short_description: "核对卸车登记、处理进度、装卸数量和重量差额，区分部分卸车、缺项和可比差异。"
+  default_prompt: "使用 $tms-shipment-review 列出本周登记的装运单中，已登记卸车且有装卸差异的单据。"
