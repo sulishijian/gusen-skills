@@ -42,9 +42,11 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 优先使用 `wms.reportSummary`。参数只有一层，每个值都是文本，省略未用字段。按实际业务替换示例，不固定项目、页面、日期或编码。
 
+没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
+
 - 搜报表 `{"operation":"SEARCH","keyword":"出库实提","kind":"REPORT"}`
 - 搜单种 `{"operation":"SEARCH","keyword":"任务","kind":"BILL"}`
 - 按选定报表统计 `{"operation":"ANALYZE","pageId":"候选返回的页面标识","startDate":"2026-04-01","endDate":"2026-04-30","metric":"weight"}`
 - 仅核唯一单种的开单张数 `{"operation":"SUM","billTypeCode":"候选返回的类型编码","startDate":"2026-04-01","endDate":"2026-04-30"}`
 
-只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 按已核能力加 warehouseName 或 warehouseCode、companyCode。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹、传筛选对象或重发。
+只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 按已核能力加 warehouseName 或 warehouseCode、companyCode。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。

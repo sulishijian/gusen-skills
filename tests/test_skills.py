@@ -148,6 +148,8 @@ class SkillTests(unittest.TestCase):
             self.assertIn("wms.reportSummary", tail)
             self.assertNotIn("filters", tail)
             self.assertNotIn("queryReportByPage", tail)
+            self.assertNotIn("普通仓储入库", body)
+            self.assertIn("核心业务词", tail)
 
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))
