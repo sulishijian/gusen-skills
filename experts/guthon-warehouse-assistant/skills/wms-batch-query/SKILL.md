@@ -5,6 +5,8 @@ description: 同一仓储项目批量查多个完整单号、一次取同一报�
 
 # 批量查单与续页
 
+**先区分表内和系统。** 指定台账核号、按附件统计或确无连接但已有独立获准台账时，按已安装的 `wms-table-query`办。以下系统取数规则只适用于已接入的项目。仅有号码时先核重复，不能自证在单。需要实时数据时可附[WorkBuddy 自定义连接器](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector)。无权、身份无效或系统失败不转用表格绕查。
+
 ## 清单只核单号
 
 用所选项目的 `wms.queryReportByPage`。对话里的单号直接组参，**不读文件、不查插件、不调用命令或脚本、不写临时文件**。只核单号就不查明细、状态、货主、仓库或报表。覆盖未全不能反推。身份或权限改变即停用旧结果。仅汇总不查单号，不解释如何还原受限明细。

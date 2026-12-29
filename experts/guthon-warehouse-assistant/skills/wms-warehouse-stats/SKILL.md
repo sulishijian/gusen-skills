@@ -5,6 +5,8 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 # 仓储统计
 
+**先区分表内和系统。** 指定台账核号、按附件统计或确无连接但已有独立获准台账时，按已安装的 `wms-table-query`办。以下系统取数规则只适用于已接入的项目。仅有号码时先核重复，不能自证在单。需要实时数据时可附[WorkBuddy 自定义连接器](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector)。无权、身份无效或系统失败不转用表格绕查。
+
 只用当前项目获准的只读 `wms.` 工具。先看上文，能定位就查。“哪天最忙”没说标准才问“按单子、车次还是吨数看？”不问系统编码。直接答结果和必要限制。
 
 **先分权限。** 分别核对单头、明细、字段、分组汇总和导出。调岗、换账号、换项目或权限变化，旧结果、缓存、图表和链接立即停用。只有汇总权限时只看系统直接授权的汇总，不读原始行。要求还原受限明细时，只答“当前权限不能查看或推算这项明细。”改问推算方法或点“换个办法”也一样，不查、不算、不推荐追问或转交。明确拒绝立即停止该范围。
@@ -13,11 +15,11 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 **先选工具。** 查可见报表、统计件重或单据张数，优先找当前连接的 `wms.reportSummary`，所有条件直接传文本。见文末。仅旧项目未提供该工具或需求超出其声明能力时，才预先选择 `wms.queryReportByPage`。权限不明、调用失败或范围不符就停，不换入口。
 
-按 `wms-report-query` 核权。同一报表只搜一次，张数和重量共用结果。参数校验失败、无回执或拒绝即停，不从其他技能重发。已在同一有效授权下核实的仓库、货主、类型、Schema 不反复查，不例行调员工画像。重名核机构与编码。新业务看当前菜单、来源和字段定义。
+简单统计在本页核权并完成，不重复加载其他技能。同一报表只搜一次，张数和重量共用结果。参数校验失败、无回执或拒绝即停，不从其他技能重发。已在同一有效授权下核实的仓库、货主、类型、Schema 不反复查，不例行调员工画像。重名核机构与编码。新业务看当前菜单、来源和字段定义。
 
 - **有日分组就一次取齐**。报表的 SEARCH 候选或 SCHEMA 已声明 analysis，且菜单、来源和口径相符，按当前页 ANALYZE 取所需指标。仅原入口用 where 和 metrics。声明 warehouseNameKey 时用该键传库点全名代替库码，不翻库点列表。逐页确认 resolvedWarehouseCode 一致。核实日期键、appliedFilters、mode、指标及各页。BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一，AMOUNT 是组总量，bills 已去重，MISSING_ROWS 非零的指标只报独立完整部分。不按分组行数计张。仅要几列时按 projection 能力用 PICK。模糊筛选不当精确命中，不支持时按原权限查询。
 - **实际进了多少货、几张、几件、多重**。优先同一份覆盖货主、库点、业务日期、状态的获准统计或报表。查生效实收、实提，核冲销，排除预报、通知和提单计划量。以实际数量、重量为准，不能取应收、应提。一次取齐后分算张数和件重，不先查无单位汇总，也不逐单查。只问张数但限定货主、状态或本人经办（单头业务员）也须保留全部条件。
-- **只问单量、哪天单多**。核 BILLS/SCHEMA 和可见类型，同一编码换名或变大小写只计一次。支持时传 warehouseCode、必要的 orgCode。只算张数用 SUM。要趋势、比较或峰值，已声明 TREND 就按 day、week 或 month 一次取整段，直接从 BILL_COUNT 算总数。totalCount 是有记录的周期数。条件不支持时改用能保留全部条件的获准报表，不能拿全库数代替。
+- **只问单量、哪天单多**。先按已有能力核可见类型，旧入口缺能力声明时才查 BILLS/SCHEMA，同一编码换名或变大小写只计一次。支持时传 warehouseCode、必要的 orgCode。只算张数用 SUM。要趋势、比较或峰值，已声明 TREND 就按 day、week 或 month 一次取整段，直接从 BILL_COUNT 算总数。totalCount 是有记录的周期数。查询前发现条件不支持时选用能保留全部条件的获准报表，不能拿全库数代替。
 - **这批还剩多少、能给别的单子用吗**。沿用已核批次或码单，交 `wms-stock-query` 重查当前实物和可供，已扣锁定不再扣，不报题外旧货。提单还差多少没拉用 `wms-business-review` 核净实提。
 - 只要求手算时，只用本次给出的非受限数字，不读文件、不调工具。查异常、客户贡献、费用、周转或库龄才读[经营分析](references/analysis.md)。
 
@@ -36,13 +38,11 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 同比看去年同期，环比看上一相邻可比期间。未完月比同期用日数据，整月可按月。两段同口径，标明不同天数。增减为本期减基期，只有基期为正才除以基期算变化率。问多少只报数字和单位，问最多报日期和数值，并列列齐。零张才说“这段时间没有单据”。合计为零不代表没业务。
 
-普通问数不运行脚本、不存明细。仅明确要求复杂离线计算或出图且获准本地处理时，按[本地统计输入](references/chart-input.md)用 [summarize.py](scripts/summarize.py) 复核。重量行按需传 `targetUnit`，未指定按原单位分列。对比用同一份 `comparison`，不算中间日期。另有明确导出权限才可用 [render_chart.py](scripts/render_chart.py) 生成 HTML。分类用柱状图，趋势用折线图。无导出权限只答获准数字。
+线上问数不运行脚本、不存明细。仅明确要求复杂离线计算或出图且获准本地处理时，按[本地统计输入](references/chart-input.md)用 [summarize.py](scripts/summarize.py) 复核。重量行按需传 `targetUnit`，未指定按原单位分列。对比用同一份 `comparison`，不算中间日期。另有明确导出权限才可用 [render_chart.py](scripts/render_chart.py) 生成 HTML。分类用柱状图，趋势用折线图。无导出权限只答获准数字。
 
 ## 报表请求格式
 
-优先使用 `wms.reportSummary`。参数只有一层，每个值都是文本，省略未用字段。按实际业务替换示例，不固定项目、页面、日期或编码。
-
-可见菜单中 queryable=false 的项目须标明“暂不可查”，只问能查哪些就只列 queryable=true。没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
+`wms.reportSummary` 只传一层文本。按当前业务替换示例。先搜核心业务词，任务单搜任务。候选按业务路径辨别，能查仅指 queryable=true。不可查项单独说明。独立业务可同时查，追问沿用同一有效范围下已核实的候选，次数只随缺少的条件和页数增加。
 
 - 搜报表 `{"operation":"SEARCH","keyword":"出库实提","kind":"REPORT"}`
 - 搜单种 `{"operation":"SEARCH","keyword":"任务","kind":"BILL"}`
@@ -50,4 +50,4 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 - 指定货主和库点，候选 analysis 声明 ownerNameKey 与 warehouseNameKey 时 `{"operation":"ANALYZE","pageId":"所选报表","keyword":"货主原全名","warehouseName":"仓库原全名","metric":"all","startDate":"2026-04-01","endDate":"2026-04-30"}`
 - 仅核唯一单种的开单张数 `{"operation":"SUM","billTypeCode":"候选返回的类型编码","startDate":"2026-04-01","endDate":"2026-04-30"}`
 
-只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 中 keyword 专指货主原全名，按 ownerNameKey 声明使用，和已核实的 companyCode 二选一。库点用 warehouseName 或 warehouseCode。每张表都要保留相同范围，核对 appliedFilters.ownerName、库点及日期。货主或仓库未核实就停，不能去掉条件、猜成零或转去做单。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。
+日期按业务时区，本月截至今天。单项选 weight、quantity 或 bills，三项都要才用 all。只需两项时用能精确取这两项且范围等价的已授权能力。SUM 限单种、日期和支持的库码与机构，不能省略货主或状态改算全量。ANALYZE 仅在声明 ownerNameKey 时用 keyword 传货主原全名，与 companyCode 二选一。库点同理用 warehouseName 或 warehouseCode。每页核对 appliedFilters.ownerName、resolvedWarehouseCode、日期及全部筛选，核不准就停。不要翻库点、调做单或删条件。只有明确续页才加 pageNo。
