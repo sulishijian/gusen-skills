@@ -1,0 +1,3 @@
+interface:
+  display_name: "仓储表格查单与统计"
+  short_description: "用获准的仓储台账批量核单，按库点统计张数、数量、重量和日峰值"
