@@ -26,7 +26,7 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 ## 实际进出多少、哪天最忙
 
 1. 问货量不走无单位的旧统计。按业务用 SEARCH（kind=REPORT），按实际业务筛选。以本连接菜单和来源定页，不按同名首项猜。只问张数且能保留全部条件时优先 SUM，趋势用 BILLS 的 TREND。
-2. 同一有效授权和时点下沿用已核实的范围。先搜报表。若已选页的 analysis 或 projection 声明 warehouseNameKey，用 warehouseName（旧入口在 where 里用该键）传仓库原全名，与 WAREHOUSE_CODE 二选一。服务端按权限精确核名，不再调画像。核对 appliedFilters 和 resolvedWarehouseCode，每页同码才可合计。同名、拒绝或未定位就停。仅未声明且无已核码时用 `wms.personProfile` 的 WAREHOUSES 每页 100，取齐唯一核名，不查 PROFILE。指定货主只在有权且支持时用 `wms.orderEntry` 只读 `searchOwners`，keyword 为原全名，核 candidates 完整、hasMore=false、全名唯一。不得把做单权限当查询权限。范围已知不重查，拒绝即停。
+2. 同一有效授权和时点下沿用已核实的范围。先搜报表。若已选页的 analysis 或 projection 声明 warehouseNameKey，用 warehouseName（旧入口在 where 里用该键）传仓库原全名，与 WAREHOUSE_CODE 二选一。服务端按权限精确核名，不再调画像。核对 appliedFilters 和 resolvedWarehouseCode，每页同码才可合计。同名、拒绝或未定位就停。仅未声明且无已核码时用 `wms.personProfile` 的 WAREHOUSES 每页 100，取齐唯一核名，不查 PROFILE。有 ownerNameKey 时按文末直接传货主全名，不调用做单工具。老项目无此能力时沿用已核实编码，需另查时仅按原权限和原流程核准编码。拒绝或重名就停。
 3. 已选报表的 SEARCH 候选或 SCHEMA 有 `analysis` 且范围、字段、状态都能核准，直接查该 pageId 的 `ANALYZE`，一次合取员工所问的指标。纯文本参数见文末。需其他条件或指定两项指标时，先选原报表入口。**只有 wms.queryReportByPage 使用下例及参考文档的 filters、where 和 metrics**。where 用 analysis.startKey 和 endKey **实际值作为键**，保留全部已核条件和前导零。无需再查全表。仅查少量明细用 SCHEMA 已声明的 PICK。参数、权限、旧版及经营分析见[按日问数](references/analytics.md)。
 
 ```json
@@ -65,6 +65,8 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 
 先听清要的是单据张数、物资件数还是重量。“这个库”“上个月呢”沿用已确认的库点和口径。“哪天最多”一次按天取齐再比较，并列列齐。员工只问结果时不展示查找过程。
 
+仅原入口缺少货主编码且项目明确支持时，可用 `wms.orderEntry` 只读 searchOwners，request 传序列化一次的 JSON 字符串。须获准访问、候选完整、全名唯一。失败就请员工补充编码，禁止重复。
+
 以下是原入口 `wms.queryReportByPage` 的用法。filters 须序列化一次为 JSON 字符串，禁止传对象。按需只读对应说明。
 
 - [单据与统计](references/bills.md)用 `BILLS`。完整单号查单头用 FIND，查物资行用 DETAIL。清单用 LIST，张数用 SUM，按日周月比张数优先 TREND。浏览用 CATALOG。仓库、趋势及批查先核本连接 BILLS/SCHEMA，只用已声明能力。
@@ -88,11 +90,12 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 
 优先使用 `wms.reportSummary`。参数只有一层，每个值都是文本，省略未用字段。按实际业务替换示例，不固定项目、页面、日期或编码。
 
-没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
+可见菜单中 queryable=false 的项目须标明“暂不可查”，只问能查哪些就只列 queryable=true。没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
 
 - 搜报表 `{"operation":"SEARCH","keyword":"出库实提","kind":"REPORT"}`
 - 搜单种 `{"operation":"SEARCH","keyword":"任务","kind":"BILL"}`
 - 按选定报表统计 `{"operation":"ANALYZE","pageId":"候选返回的页面标识","startDate":"2026-04-01","endDate":"2026-04-30","metric":"weight"}`
+- 指定货主和库点，候选 analysis 声明 ownerNameKey 与 warehouseNameKey 时 `{"operation":"ANALYZE","pageId":"所选报表","keyword":"货主原全名","warehouseName":"仓库原全名","metric":"all","startDate":"2026-04-01","endDate":"2026-04-30"}`
 - 仅核唯一单种的开单张数 `{"operation":"SUM","billTypeCode":"候选返回的类型编码","startDate":"2026-04-01","endDate":"2026-04-30"}`
 
-只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 按已核能力加 warehouseName 或 warehouseCode、companyCode。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。
+只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 中 keyword 专指货主原全名，按 ownerNameKey 声明使用，和已核实的 companyCode 二选一。库点用 warehouseName 或 warehouseCode。每张表都要保留相同范围，核对 appliedFilters.ownerName、库点及日期。货主或仓库未核实就停，不能去掉条件、猜成零或转去做单。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。
