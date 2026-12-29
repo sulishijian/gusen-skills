@@ -78,6 +78,27 @@ class TableGrain(unittest.TestCase):
         self.assertIsNone(got["change"]["weight"])
         self.assertNotIn("daily", got["comparison"])
 
+    def test_ordered_answer_preserves_all_positions_without_row_details(self):
+        options = dict(action="lookup", rights=["lookup"], ordered=True,
+                       codes=["001", "01", "001", "002", "01", "003"])
+        answer = execute(**options)
+        self.assertEqual(answer["ordered"], [
+            [1, "001", "表内有"], [2, "01", "表内未见"], [3, "001", "表内有", 1],
+            [4, "002", "表内有"], [5, "01", "表内未见", 2], [6, "003", "表内未见"]])
+        self.assertEqual(answer["summary"]["distinct"], 4)
+        for field in ("items", "rows", "weight", "quantity", "4000", "乙库"):
+            self.assertNotIn(field, str(answer))
+        self.assertFalse(answer["systemVerified"])
+        for changes in [dict(rights=["stats"]), dict(summaryOnly=True), dict(ordered="yes")]:
+            self.assertIn("error", execute(**{**options, **changes}))
+        self.assertIn("error", execute(ordered=True))
+
+    def test_ordered_answer_keeps_unknowns_and_does_not_reinterpret_ids(self):
+        got = execute(LINES.replace("001", ""), action="lookup", rights=["lookup"],
+                      ordered=True, codes=["no-id", "no-id", "002"])
+        self.assertEqual(got["ordered"], [[1, "no-id", "待核"], [2, "no-id", "待核", 1],
+                                          [3, "002", "表内有"]])
+
     def test_compact_output_respects_daily_permission_and_lookup_scope(self):
         for opts in (dict(rights=["stats"], summaryOnly=True), dict(summaryOnly="true")):
             self.assertIn("error", execute(**opts))
