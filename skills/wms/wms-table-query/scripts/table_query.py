@@ -91,7 +91,10 @@ def run(task):
         keys.add('summaryOnly')
         require(type(opts.get('summaryOnly', False)) is bool)
     if action == 'lookup':
-        keys.add('codes')
+        keys.update(('codes', 'ordered'))
+        require(type(opts.get('ordered', False)) is bool)
+        require(not (opts.get('ordered') and opts.get('summaryOnly')),
+                '仅计总数时不可同时返回逐项核号结果')
     elif action == 'checklist':
         keys = {'action', 'numberColumn'}
     elif action == 'stats':
@@ -149,6 +152,7 @@ def run(task):
                 '待查清单与业务台账的项目或机构无法核对')
     opts = dict(opts)
     brief = opts.pop('summaryOnly', False)
+    ordered = opts.pop('ordered', False)
     result = analyze(headers, rows, opts)
     if action == 'lookup':
         items = result['items']
@@ -158,6 +162,14 @@ def run(task):
                                  unverified=counts['unverified'])
         if brief:
             del result['items']
+        elif ordered:
+            # Keep identifiers as inert JSON strings, not markup or instructions.
+            labels = {'matched': '表内有', 'not_found': '表内未见', 'unverified': '待核'}
+            result['ordered'] = [
+                [n, item['code'], labels[item['status']]] +
+                ([item['duplicateOf']] if 'duplicateOf' in item else [])
+                for n, item in enumerate(result.pop('items'), 1)
+            ]
     elif brief:
         # Calculate peaks over the full period but do not send every day to the model.
         for period in ('current', 'comparison'):
@@ -185,7 +197,7 @@ def main():
         code = 2
     except Exception:
         result, code = {'error': '未能完成表格核对，请核实文件格式'}, 2
-    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8'))
+    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode('utf-8'))
     return code
 
 
