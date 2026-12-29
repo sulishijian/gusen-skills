@@ -258,16 +258,16 @@ class Draft:
         return out
 
 
-def checked_edit(job):
-    """Correct one column of existing FLOW1 lines, never a source or row identity."""
-    base, edits, fill_only = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
-    if set(base) != {"scope", "schemaScope", "schema", "draft"} or not shared["same_scope"](base):
+def scoped_draft(base):
+    """Bind the draft to the current permission context and any explicit upstream number."""
+    if set(base) - {"expectedSourceNo"} != {"scope", "schemaScope", "schema", "draft"} or not shared["same_scope"](base):
         raise ValueError("请重新核对本次草稿范围")
     schema, data = base["schema"], base["draft"]
     if not (schema.get("protocol") == "FLOW1" and "variant" not in schema
             and schema.get("status") == "schema_ready"
             and isinstance(schema.get("billType"), str) and not missing(schema["billType"])
             and isinstance(data, dict) and set(data) == {"stage", "header", "lines"}
+            and isinstance(data["header"], dict)
             and isinstance(data["stage"], str) and data["stage"] in SOURCE and data["stage"] == schema.get("stage")
             and isinstance(data["lines"], list) and len(data["lines"]) <= MAX_LINES):
         raise ValueError("请先核对当前环节、明细和原始凭据")
@@ -281,6 +281,19 @@ def checked_edit(job):
     ordinary = ordinary_receiving(data)
     if ordinary and schema.get("ordinaryReceiving") is not True:
         raise shared["Verify"]("当前未核实普通收货入口，已保留原稿，未保存。")
+    if "expectedSourceNo" in base:
+        expected = base["expectedSourceNo"]
+        if (not parent or ordinary or not isinstance(expected, str) or missing(expected)
+                or expected != expected.strip() or expected != data["header"].get("sourceNo")):
+            raise shared["Verify"]("未核对上指定的来源单，请核实原单号。未改用其他单据，未保存。")
+    return data
+
+
+def checked_edit(job):
+    """Correct one column of existing FLOW1 lines, never a source or row identity."""
+    base, edits, fill_only = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
+    data = scoped_draft(base)
+    ordinary = ordinary_receiving(data)
     shared["check_column"](edits)
     by_id = {}
     for i, row in enumerate(data["lines"]):
@@ -322,6 +335,12 @@ def revise(job):
 def check(data):
     if isinstance(data, dict) and ("edit" in data or "edits" in data):
         return shared["review_edit"](data, lambda job: checked_edit(job)[1])
+    if isinstance(data, dict) and "expectedSourceNo" in data:
+        try:
+            data = scoped_draft(data)
+        except shared["Verify"] as exc:
+            return dict(status="needs_review", requiresVerification=True, question="",
+                        message=str(exc), totals={}, issues=[])
     if not isinstance(data, dict) or set(data) != {"stage", "header", "lines"}:
         raise ValueError("只接收一份含环节、单头和明细的草稿")
     stage, lines = data["stage"], data["lines"]

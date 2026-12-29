@@ -25,12 +25,15 @@ def positive(value, name, maximum=None):
 
 
 def permission_layers(item):
-    """Check every supplied restriction, including nested coverage permissions."""
+    """Walk all restrictions, including ones attached to the page and its scope."""
     if not isinstance(item, dict):
         raise ValueError("权限或覆盖信息无效")
     yield item
-    for field in ("coverage", "permissions"):
+    for field in ("coverage", "permissions", "scope", "pagination"):
         if field in item:
+            # FIND_MANY describes its paging mode here, not a result window.
+            if field == "pagination" and item[field] == "GLOBAL" and item.get("operation") == "FIND_MANY":
+                continue
             yield from permission_layers(item[field])
 
 
@@ -40,10 +43,14 @@ def verified_scope(item):
 
 
 def incomplete(item):
+    if "queriedTypes" in item or "visibleTypes" in item:
+        queried, visible = item.get("queriedTypes"), item.get("visibleTypes")
+        if type(queried) is not int or type(visible) is not int or queried < 1 or queried != visible:
+            return True
     return (item.get("complete", True) is not True or item.get("partial") or item.get("truncated")
-            or item.get("queriedTypes") != item.get("visibleTypes")
+            or item.get("missingPages") or item.get("gaps")
             or item.get("unavailableTypes", []) != [] or str(item.get("status", "")).upper() == "PARTIAL"
-            or item.get("code") == "PARTIAL")
+            or str(item.get("code", "")).upper() == "PARTIAL")
 
 
 def detail_restricted(item):
@@ -51,12 +58,15 @@ def detail_restricted(item):
             or any(item.get(key, True) is not True for key in ("canViewDetail", "detailAllowed", "detailVisible")))
 
 
+def field_name(name):
+    # Only normalize field identifiers. Codes, values and original filter keys stay exact.
+    return name.replace("_", "").casefold()
+
+
 def field_set(raw):
     if not isinstance(raw, list) or any(not isinstance(v, str) or not v or v.strip() != v for v in raw):
         raise ValueError("请核实本次字段范围")
-    aliases = {"warehouseCode": "WAREHOUSE_CODE", "orgCode": "ORG_CODE", "billCode": "BILL_CODE",
-               "billtypeCode": "BILL_TYPE_CODE", "billTypeCode": "BILL_TYPE_CODE", "detailId": "DETAIL_ID"}
-    return frozenset(aliases.get(name, name) for name in raw)
+    return frozenset(map(field_name, raw))
 
 
 def header_fields(filters):
@@ -69,9 +79,48 @@ def header_fields(filters):
 
 
 def require_fields(layer, fields):
+    fields = set(map(field_name, fields))
     if (("visibleFields" in layer and not fields <= field_set(layer["visibleFields"]))
             or ("hiddenFields" in layer and fields & field_set(layer["hiddenFields"]))):
         raise ValueError("核对所需字段不可见")
+
+
+def check_detail_fields(layer):
+    # Detail allowlists often only describe detail columns. Explicit denials
+    # on the header keys still prevent correlating a result to the request.
+    require_fields(layer, {"DETAIL_ID"})
+    if field_set(layer.get("hiddenFields", [])) & {"billcode", "billtypecode"}:
+        raise ValueError("单头关联字段不可见")
+
+
+def check_date_fields(layer, basis=None, source=None, projected=()):
+    """A SYSTEM_DATE may be returned in BILL_DATE. Check both source and actual projection."""
+    aliases = {field_name(basis)} if basis in ("BILL_DATE", "SYSTEM_DATE") else {"billdate", "systemdate"}
+    aliases.update(map(field_name, projected))
+    if source is not None:
+        if not isinstance(source, str) or not source.strip() or source.strip() != source:
+            raise ValueError("日期字段未核实")
+        aliases.add(field_name(source))
+    hidden = field_set(layer.get("hiddenFields", []))
+    if (hidden & (aliases | {"datebasis"})
+            or ("visibleFields" in layer and not aliases.intersection(field_set(layer["visibleFields"])))):
+        raise ValueError("清单日期字段不可见")
+
+
+def check_restrictions(layer, filters, *, capability=False):
+    """A restriction is never a request argument. Refuse to drop unsupported criteria."""
+    for key in ("filters", "appliedFilters"):
+        if key in layer and compact(layer[key], sort_keys=True) != compact(filters, sort_keys=True):
+            raise ValueError("页面筛选与请求不符")
+    selectors = {"warehousecode", "orgcode", "ownercode", "companycode", "startdate",
+                 "enddate", "billtypecode", "billcode", "billcodes", "grain"}
+    for key, value in layer.items():
+        if capability and key in ("warehouseCode", "orgCode") and type(value) is bool:
+            continue
+        if field_name(key) in selectors:
+            actual = [v for k, v in filters.items() if field_name(k) == field_name(key)]
+            if len(actual) != 1 or compact(actual[0], sort_keys=True) != compact(value, sort_keys=True):
+                raise ValueError("限定范围与查询条件不一致")
 
 
 def bill_requests(data):
@@ -142,6 +191,7 @@ def check_item(item, default_size, cap, page_limit):
     if not isinstance(page, str) or not page or page.strip() != page or not isinstance(filters, dict):
         raise ValueError("每项须指定页面，filters 须为对象")
     for layer in permission_layers(cap):
+        check_restrictions(layer, filters, capability=layer is cap)
         access = str(layer.get("access", "DETAIL")).upper()
         summary = access == "SUMMARY" or layer.get("summaryOnly", False) is not False
         if ((operation in ("SUM", "TREND") and layer.get("canViewSummary", True) is not True)
@@ -151,9 +201,14 @@ def check_item(item, default_size, cap, page_limit):
                     (access != "DETAIL" or detail_restricted(layer)))):
             raise ValueError("当前权限不支持该查询层级")
         if operation == "DETAIL":
-            require_fields(layer, {"DETAIL_ID"})
+            check_detail_fields(layer)
         elif operation in ("FIND", "LIST"):
             require_fields(layer, header_fields(filters))
+            if operation == "LIST":
+                check_date_fields(layer, cap.get("dateBasis"), cap.get("dateField"))
+        elif operation in ("SUM", "TREND"):
+            require_fields(layer, {"BILL_COUNT"} if operation == "SUM" else
+                           {"PERIOD_START", "PERIOD_END", "BILL_COUNT"})
     if page == "BILLS":
         check_bill(operation, filters, cap)
     else:
@@ -181,7 +236,15 @@ def compact(value, *, sort_keys=False):
 
 
 def check_capability(cap):
+    evidence = {}
     for layer in permission_layers(cap):
+        for key in ("project", "connection", "account", "member", "org", "department", "role", "epoch",
+                    "permissionVersion", "schemaVersion"):
+            if key in layer:
+                value = layer[key]
+                if (not isinstance(value, str) or not value or value.strip() != value
+                        or evidence.setdefault(key, value) != value):
+                    raise ValueError("当前连接的身份或权限范围不一致")
         if (any(layer.get(k, True) is not True for k in
                 ("allowed", "authorized", "permitted", "queryable", "canView", "verified", "success"))
                 or not verified_scope(layer) or incomplete(layer) or layer.get("code", "OK") not in ("OK", "SUCCESS")
@@ -226,7 +289,10 @@ def plan_headers(data):
     batches = []
     for offset in range(0, len(codes), limit):
         group = codes[offset:offset + limit]
-        filters = compact({"billtypeCode": data["billtypeCode"], "billCodes": group})
+        criteria = {"billtypeCode": data["billtypeCode"], "billCodes": group}
+        for layer in permission_layers(cap):
+            check_restrictions(layer, criteria, capability=layer is cap)
+        filters = compact(criteria)
         if "maxFilterLength" in cap and utf16_length(filters) > positive(cap["maxFilterLength"], "maxFilterLength"):
             raise ValueError("单头筛选长度超限，请按原单种缩小批次")
         args = {"pageId": "BILLS", "operation": "FIND_MANY", "filters": filters, "pageNo": "1", "pageSize": str(size)}

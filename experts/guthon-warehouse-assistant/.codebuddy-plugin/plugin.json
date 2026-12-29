@@ -1,7 +1,7 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.18.0",
-  "description": "查库存、核提单、对账、看趋势。按货源和单据选做单方式，先核权限和缺项，保存与审批逐项确认。",
+  "version": "2.20.7",
+  "description": "查库存、核提单、对账、看趋势。做单先核档案和指定单号，一次说清缺什么、哪里办不了。按权限逐项确认保存和审批。",
   "author": {
     "name": "谷神仓储"
   },
@@ -40,8 +40,8 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "查库存、核提单、对账、看趋势。按货源和单据选做单方式，先核权限和缺项，保存与审批逐项确认。",
-    "en": "Check stock, reconcile balances and chart trends. Read a photo, draft orders and review approvals. Each action requires permission and your confirmation."
+    "zh": "查库存、核提单、对账、看趋势。做单先核档案和指定单号，一次说清缺什么、哪里办不了。按权限逐项确认保存和审批。",
+    "en": "Check stock, reconcile balances and chart trends. Review the exact order and list missing information before entry. Saving and approval each require permission and confirmation."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "02-Engineering",
@@ -74,8 +74,8 @@
       "en": "Which day had the most inbound orders here last month? Plot the daily counts."
     },
     {
-      "zh": "客户只定了数量，还没挑卷。帮我预检客户提单，先别存。",
-      "en": "Check a customer pickup order for a quantity with no coils assigned. Do not save it."
+      "zh": "来了一车货，没报过，还没卸。先开个收货单，我得给你啥？先别存。",
+      "en": "A delivery arrived without advance notice. We have not unloaded yet. What do you need to register it? Do not save."
     }
   ]
 }

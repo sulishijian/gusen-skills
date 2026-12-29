@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1] / 'experts' / 'guthon-warehouse-assis
 SCRIPT = ROOT / "skills/wms-flow-entry/scripts/check_draft.py"
 helpers = runpy.run_path(str(SCRIPT))
 check, revise = helpers["check"], helpers["revise"]
+plan = runpy.run_path(str(SCRIPT.with_name("plan_draft.py")))["plan"]
 
 
 def draft(stage="FORECAST"):
@@ -38,6 +39,65 @@ def ordinary_notice():
 
 
 class FlowTests(unittest.TestCase):
+    def test_employee_source_number_survives_selection_and_edits(self):
+        context = dict(project="P", account="A", org="O", epoch="E")
+        schema = dict(status="schema_ready", protocol="FLOW1", stage="OCONSIGN", billType="DEMO",
+                      sourceStage="OFORECAST", sourceType="UPSTREAM")
+        job = dict(scope=context, schemaScope=dict(context), draft=draft("OCONSIGN"),
+                   schema=schema, expectedSourceNo="S-0001")
+        self.assertEqual(check(job)["status"], "draft_checked")
+        edit = dict(rowId="01", field="weight", before="0.1", value="0.2")
+        for substituted in ("S-1", "S-0002", "", "s-0001", "S-0001 "):
+            job["draft"]["header"]["sourceNo"] = substituted
+            result = check(job)
+            self.assertTrue(result["requiresVerification"])
+            self.assertEqual((result["totals"], result["status"]), ({}, "needs_review"))
+            self.assertNotIn("S-000", str(result))
+            self.assertFalse(check(dict(job, edit=edit))["editAccepted"])
+        job["draft"]["header"]["sourceNo"] = "S-0001"
+        for patch in (dict(schemaScope=dict(context, epoch="changed")),
+                      dict(schema=dict(schema, permissions={"canViewDetail": False}))):
+            with self.assertRaises(ValueError):
+                check(dict(job, **patch))
+        job.update(schema=dict(schema, stage="RECEIVING", sourceStage="FORECAST",
+                               ordinaryReceiving=True), draft=ordinary_notice())
+        self.assertTrue(check(job)["requiresVerification"])
+
+    def test_necessary_materials_come_from_the_authorized_form(self):
+        context = dict(project="P", account="A", org="O", epoch="E")
+
+        def field(key, name, **flags):
+            return dict(dict(FIELD_ID=key, FIELD_NAME=name, required=True, visible=True,
+                             editable=True), **flags)
+
+        schema = dict(status="schema_ready", protocol="WMS_FORM1", billType="NEW_JOB",
+                      version="v1", canDraft=True, acceptLabels=True,
+                      headerFields=[field("Ref", "委托方", inputKind="reference"),
+                                    field("Site", "交接库"), field("Secret", "隐藏项", visible=False),
+                                    field("Default", "自动值", hasDefault=True),
+                                    field("Locked", "受限项", editable=False),
+                                    field("AutoNo", "自动编号", generated=True),
+                                    field("Opt", "选填", required=False)],
+                      lineFields=[field("Code", "标记"), field("Weight", "实重")], minLines=3,
+                      sections=[dict(id="Dest", minRows=1, fields=[field("Origin", "来源地")]),
+                                dict(id="Deferred", fields=[field("More", "附注")])])
+        data = dict(billType="NEW_JOB", version="v1", fieldMode="labels",
+                    header={"委托方": "虚构待核"}, lines=[{"标记": "0009"}, {"实重": "0"}])
+        job = dict(scope=context, schemaScope=dict(context), draft=data, schema=schema)
+        out = plan(job)
+        self.assertEqual(out["needed"], [
+            dict(group="header", label="交接库", rows=[0], extraRows=0),
+            dict(group="lines", label="标记", rows=[2], extraRows=1),
+            dict(group="lines", label="实重", rows=[1], extraRows=1),
+            dict(group="Dest", label="来源地", rows=[], extraRows=1)])
+        self.assertEqual(out["verify"][0]["field"], "Ref")
+        self.assertNotIn("虚构待核", str(out))
+        self.assertNotIn("隐藏项", str(out))
+        data["header"]["未知栏目"] = "待核"
+        self.assertEqual(plan(job)["needed"], [])
+        with self.assertRaises(ValueError):
+            plan(dict(job, schema=dict(schema, permissions={"summaryOnly": True})))
+
     def test_explicit_methods_do_not_fall_back_to_a_different_upstream(self):
         for stage, method in (("RECEIVING", "外部入库"), ("ENTER", "现货入库"),
                               ("ENTER", "外部入库"), ("OCONSIGN", "普通出库"),

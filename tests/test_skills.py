@@ -88,6 +88,77 @@ class SkillTests(unittest.TestCase):
                             if key in args:
                                 self.assertIsInstance(json.loads(args[key]), dict)
 
+    def test_report_tool_arguments(self):
+        """Only the legacy route accepts an encoded filters string."""
+        for entry in (ROOT / "skills/wms/wms-report-query/SKILL.md",
+                      EXPERT / "agents/guthon-warehouse-assistant.md",
+                      EXPERT / "skills/wms-warehouse-stats/SKILL.md"):
+            text = entry.read_text(encoding="utf-8")
+            self.assertIn("wms.reportSummary", text)
+            examples = re.findall(r"```json\n(.*?)\n```", text, re.S)
+            examples.extend(re.findall(r"`(\{[^`\n]*\})`", text))
+            legacy, summary = set(), set()
+            for block in examples:
+                with self.subTest(entry=entry, example=block):
+                    args = json.loads(block)
+                    self.assertFalse({"params", "parameters"} & args.keys())
+                    op = args.get("operation")
+                    if op not in ("SEARCH", "ANALYZE", "SUM") and "pageId" not in args:
+                        continue
+                    self.assertTrue(all(isinstance(v, str) and v.strip() for v in args.values()))
+                    self.assertRegex(args.get("pageNo", "1"), r"^[1-9]\d*$")
+                    if "filters" in args:
+                        self.assertLessEqual(set(args), {"pageId", "operation", "filters", "pageNo", "pageSize"})
+                        self.assertIn(int(args.get("pageSize", "50")), range(1, 101))
+                        filters = json.loads(args["filters"])
+                        self.assertIsInstance(filters, dict)
+                        if op == "SEARCH":
+                            self.assertEqual(args["pageId"], "SEARCH")
+                            self.assertEqual(set(filters), {"keyword", "kind"})
+                            self.assertTrue(filters["keyword"].strip())
+                        if op == "ANALYZE":
+                            self.assertIsInstance(filters["where"], dict)
+                            self.assertIsInstance(filters["metrics"], list)
+                        legacy.add(op)
+                    elif op == "SEARCH":
+                        self.assertEqual(set(args), {"operation", "keyword", "kind"})
+                        summary.add(args["kind"])
+                    else:
+                        required = {"operation", "startDate", "endDate"}
+                        if op == "ANALYZE":
+                            required.update(("pageId", "metric"))
+                            if "keyword" in args:
+                                required.update(("keyword", "warehouseName"))
+                                self.assertNotIn("companyCode", args)
+                                summary.add("OWNER")
+                            self.assertIn(args["metric"], ("bills", "weight", "quantity", "all"))
+                        else:
+                            self.assertEqual(op, "SUM")
+                            required.add("billTypeCode")
+                        self.assertEqual(set(args), required)
+                        self.assertLessEqual(args["startDate"], args["endDate"])
+                        summary.add(op)
+            self.assertEqual(summary, {"BILL", "REPORT", "ANALYZE", "SUM", "OWNER"})
+            if entry == ROOT / "skills/wms/wms-report-query/SKILL.md":
+                self.assertLessEqual({"SEARCH", "ANALYZE"}, legacy)
+
+    def test_report_search_templates_are_flat(self):
+        for page in (EXPERT / "agents/guthon-warehouse-assistant.md",
+                     EXPERT / "skills/wms-warehouse-stats/SKILL.md",
+                     ROOT / "skills/wms/wms-report-query/SKILL.md"):
+            body = page.read_text(encoding="utf-8")
+            self.assertNotIn("只走 `wms.queryReportByPage`", body)
+            tail = body.split("## 报表请求格式", 1)[1]
+            self.assertIn("wms.reportSummary", tail)
+            self.assertNotIn("filters", tail)
+            self.assertNotIn("queryReportByPage", tail)
+            self.assertNotIn("普通仓储入库", body)
+            self.assertIn("核心业务词", tail)
+            self.assertIn("ownerNameKey", tail)
+            self.assertIn("appliedFilters.ownerName", tail)
+            self.assertNotIn("searchOwners", tail)
+            self.assertIn("queryable=true", tail)
+
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertTrue((EXPERT / manifest["avatar"]).is_file())

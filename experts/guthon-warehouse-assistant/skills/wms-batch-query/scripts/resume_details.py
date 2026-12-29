@@ -4,17 +4,21 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from match_list import BASE, check_access, integer
-from plan_batch import compact, prepare, strict_json
+from match_list import (BASE, FIELDS, ROUTE, SCOPE_FLAGS, VERIFIED, check_access, integer, verify_aliases)
+from plan_batch import check_restrictions, compact, field_name, permission_layers, prepare, strict_json
 
 
 ERRORS = {"E_PERMISSION_DENIED": "无权", "E_BILL_NOT_UNIQUE": "同号待选",
           "E_BILL_NOT_FOUND": "本范围未命中", "DETAIL_NOT_CONFIGURED": "明细未配置"}
-DETAIL_COLUMNS = {"DETAIL_ID", "PARTSNAME_NAME", "GOODS_SPEC", "GOODS_MATERIAL",
-                  "GOODS_NUM", "GOODS_WEIGHT", "PARTSNAME_WEIGHTUNIT"}
+LINK_COLUMNS = {"billcode", "billtypecode", "orgcode", "warehousecode", "companycode", "ownercode"}
+METADATA = ROUTE | FIELDS | VERIFIED | SCOPE_FLAGS | {"scope", "filters", "appliedFilters", "pagination"}
 
 
 def checked(item, identity, **options):
+    if "filters" not in options:
+        # A local task or shared BATCH envelope cannot silently narrow a DETAIL request.
+        for layer in permission_layers(item):
+            check_restrictions(layer, {})
     check_access(item, detail=True, identity=identity, **options)
 
 
@@ -44,7 +48,6 @@ def record(result, request, job, size, identity):
     checked(result, identity, filters=filters)
     bill, window, rows = result["bill"], result["pagination"], result["items"]
     checked(bill, identity, row=True, filters=filters)
-    checked(window, identity, filters=filters)
     kind = bill["BILL_TYPE_CODE"]
     if (result.get("mode") != "DETAIL" or bill["BILL_CODE"] != filters["billCode"]
             or not isinstance(kind, str) or not kind or kind.strip() != kind
@@ -60,18 +63,21 @@ def record(result, request, job, size, identity):
             or len(rows) != min(size, count - (page - 1) * size)
             or window.get("hasMore", page < pages) is not (page < pages)):
         raise ValueError("单头或分页不一致")
-    present = set()
+    links = {name: value for name, value in bill.items() if field_name(name) in LINK_COLUMNS}
+    verify_aliases(bill, links)
+    present, payload = set(map(field_name, bill)), set()
     for row in rows:
         checked(row, identity, row=True, filters=filters)
         key = row["DETAIL_ID"]
-        present.update(DETAIL_COLUMNS.intersection(row))
+        verify_aliases(row, {**links, "DETAIL_ID": key})
+        present.update(map(field_name, row))
+        # Check all returned business columns, including project-specific extensions.
+        payload.update(set(map(field_name, row.keys() - METADATA)) - LINK_COLUMNS)
         if (type(key) not in (str, int) or not str(key).strip() or str(key).strip() != str(key)
-                or str(key) in job["ids"] or row.get("BILL_CODE", bill["BILL_CODE"]) != bill["BILL_CODE"]
-                or ("ORG_CODE" in bill and row.get("ORG_CODE", bill["ORG_CODE"]) != bill["ORG_CODE"])
-                or row.get("BILL_TYPE_CODE", kind) != kind):
+                or str(key) in job["ids"]):
             raise ValueError("明细身份或归属不一致")
         job["ids"].add(str(key))
-    if (not present <= identity.get("visibleFields", present)
+    if (not payload <= identity.get("visibleFields", payload)
             or present.intersection(identity.get("hiddenFields", ()))):
         raise ValueError("明细字段未核实")
     job.update(signature=signature, pages=pages)
@@ -104,6 +110,10 @@ def collect(batch, response, jobs, size, context):
         try:
             identity = shared.copy()
             checked(item, identity, filters=request["filters"])
+            if (item.get("operation", "DETAIL") != "DETAIL"
+                    or integer(item.get("pageNo", request.get("pageNo", 1)), 1) != request.get("pageNo", 1)
+                    or integer(item.get("pageSize", size), 1) != size):
+                raise ValueError("批内操作或页码与原请求不一致")
             result = item["result"]
             if response["code"] == "OK" and result.get("code") not in ("OK", "E_PERMISSION_DENIED"):
                 raise ValueError("整批状态与子项不符")
@@ -132,8 +142,10 @@ def pending(cap, jobs, size):
 
 
 def resume_details(data):
+    if not isinstance(data, dict) or not {"scope", "query", "rounds"} <= data.keys():
+        raise ValueError("缺少当前任务、授权或续查记录")
     scope, query, rounds = data["scope"], data["query"], data["rounds"]
-    if (not isinstance(scope, dict) or not BASE <= scope.keys()
+    if (not isinstance(scope, dict) or not BASE <= scope.keys() or not isinstance(query, dict)
             or query.get("operation") != "DETAIL" or "billCodes" not in query or not isinstance(rounds, list)):
         raise ValueError("仅支持同一任务、员工、权限及连接下的精确单号明细查询")
     batches = prepare(query)
@@ -141,8 +153,8 @@ def resume_details(data):
     size = int(cap.get("defaultPageSize", 10))
     base = {}
     # The capability's pageId identifies the BATCH transport, not the employee's source page.
-    for item in (data, query, {k: v for k, v in cap.items() if k != "pageId"}):
-        checked(item, base)
+    checked(data, base)
+    check_access({k: v for k, v in cap.items() if k != "pageId"}, detail=True, identity=base)
     jobs = {}
     for batch in batches:
         for request in json.loads(batch["arguments"]["filters"])["requests"]:
@@ -153,7 +165,8 @@ def resume_details(data):
         context = base.copy()
         checked(turn, context)
         replies = turn["responses"]
-        if ("scope" not in turn or (prior is not None and prior != context)
+        if ("scope" not in turn or turn["scope"].keys() != scope.keys()
+                or ("query" in turn and turn["query"] != query) or (prior is not None and prior != context)
                 or not batches or not isinstance(replies, list) or len(replies) != len(batches)):
             raise ValueError("权限或批次变化，暂停续查")
         prior = context

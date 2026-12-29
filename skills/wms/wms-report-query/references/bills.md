@@ -1,5 +1,7 @@
 # 仓储单据
 
+批查、列表和断点续查都要检查当前连接、账号、机构、库点、货主、日期口径及所有筛选回显，保留原始字段和嵌套权限。scope、permissions、coverage、pagination 的拒绝、失效、missingPages 或字段隐藏优先。别名同受限制。单头命中后另核明细权限。范围或总数改变停止拼页，不报“全部命中”或“未找到”。
+
 `pageId=BILLS`。能力不明时看 `SCHEMA` 的 `examples`。目录返回 `billTypeCode`，请求字段为 `billtypeCode`。所有范围限制必须生效。入口不支持所需条件时，先找可保留原范围的获准报表，否则说明缺口。不可移除仓库、货主等限定扩大查询。
 
 | operation | filters 内层 | 返回 |

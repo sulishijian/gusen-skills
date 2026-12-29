@@ -17,7 +17,7 @@ def overview(labels, values):
     if None in values:
         return {"缺数期间": [label for label, value in zip(labels, values) if value is None]}
     with localcontext() as ctx:
-        ctx.prec = 64
+        ctx.prec = 96
         total = number(sum(values))
     if not any(values):
         return {"合计": total, "全期为零": True}
@@ -93,7 +93,7 @@ def changes(labels, values, previous, current):
 
 def timelines(report):
     """Validate the entire source once before restricting totals to the requested windows."""
-    if not isinstance(report, dict) or "points" in report or ("rows" in report) == ("trendPages" in report):
+    if not isinstance(report, dict):
         raise ValueError("请提供单一的趋势页或授权行来源")
     data = dict(report)
     comparison = data.pop("comparison", None)
