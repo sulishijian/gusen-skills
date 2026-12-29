@@ -17,11 +17,24 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 
 员工明确说“在报表里查这几张”时按[报表](references/reports.md)查原页，即使给了完整单号也别转成只核号。按当前业务、菜单路径和数据来源选页。同名先区分业务，再看能否查。未接通不能用另一张同名表的零行回答。
 
+**报表调用前先核参数。** `wms.queryReportByPage` 的外层参数保留对象。按当前签名，顶层 `filters` 必须是 JSON 字符串，解析一次得到对象。页码、页大小也用字符串。搜报表时按业务替换关键词。
+
+```json
+{"pageId":"SEARCH","operation":"SEARCH","filters":"{\"keyword\":\"出库\",\"kind\":\"REPORT\"}","pageNo":"1","pageSize":"100"}
+```
+
+**按本轮去重。** 多个技能共用同一授权下的查询。同一操作、页面、条件、页码只发一次，等待结果再决定下一步。仅当调用前校验明确报 `/filters: received object; expected string` 等类型错误时，保留原条件，只改类型，最多纠正一次。仍失败、拒绝、超时或无回执就停，不换词或入口重发，不报零，说明哪项未核实。仅成功且有下一页才递增页码。
+
 ## 实际进出多少、哪天最忙
 
 1. 问货量不走无单位的旧统计。按业务用 `wms.queryReportByPage` 的 SEARCH（kind=REPORT），例如普通收货看入库报表，实际拉走看出库实提报表。以本连接菜单和来源定页，不按同名首项猜。只问张数且能保留全部条件时优先 BILLS 的 SUM 或 TREND。
 2. 同一有效授权和时点下沿用已核实的范围。先搜报表。若已选页的 analysis 或 projection 声明 warehouseNameKey，在 where 里用该键传仓库原全名，与 WAREHOUSE_CODE 二选一。服务端按权限精确核名，不再调画像。核对 appliedFilters 和 resolvedWarehouseCode，每页同码才可合计。同名、拒绝或未定位就停。仅未声明且无已核码时用 `wms.personProfile` 的 WAREHOUSES 每页 100，取齐唯一核名，不查 PROFILE。指定货主只在有权且支持时用 `wms.orderEntry` 只读 `searchOwners`，keyword 为原全名，核 candidates 完整、hasMore=false、全名唯一。不得把做单权限当查询权限。范围已知不重查，拒绝即停。
-3. 已选报表的 SEARCH 候选或 SCHEMA 有 `analysis` 且范围、字段、状态都能核准，直接查该 pageId 的 `ANALYZE`，一次合取员工所问的指标。filters 是序列化一次的 `{"where":{"示例开始字段":"2026-04-01","示例结束字段":"2026-04-30"},"metrics":["bills","quantity","weight"]}`，只保留所需指标。where 用 analysis.startKey 和 endKey **实际值作为键**，保留全部已核条件和前导零。无需再查全表。仅查少量明细用 SCHEMA 已声明的 PICK。参数、权限、旧版及经营分析见[按日问数](references/analytics.md)。
+3. 已选报表的 SEARCH 候选或 SCHEMA 有 `analysis` 且范围、字段、状态都能核准，直接查该 pageId 的 `ANALYZE`，一次合取员工所问的指标。参数结构见下例，只保留所需指标。where 用 analysis.startKey 和 endKey **实际值作为键**，保留全部已核条件和前导零。无需再查全表。仅查少量明细用 SCHEMA 已声明的 PICK。参数、权限、旧版及经营分析见[按日问数](references/analytics.md)。
+
+```json
+{"pageId":"所选页面","operation":"ANALYZE","filters":"{\"where\":{\"示例开始字段\":\"2026-04-01\",\"示例结束字段\":\"2026-04-30\"},\"metrics\":[\"bills\",\"quantity\",\"weight\"]}","pageNo":"1","pageSize":"100"}
+```
+
 4. 按 BUSINESS_DAY、METRIC 和 SOURCE_UNIT 核 AMOUNT，MISSING_ROWS 非零停算受影响项。件、卷、支等沿用系统原单位，不能按品名猜。千克按原单位换吨，不能直接加不同单位或再加派生重量。哪天单多与哪天货重分别排名。追问比较复用相同时点和权限下的完整数据，仅补缺口。上期为零只报净增减。默认一句话答完。
 
 ## 只核单号

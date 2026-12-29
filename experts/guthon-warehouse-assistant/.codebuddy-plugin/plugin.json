@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.20.1",
+  "version": "2.20.2",
   "description": "查库存、核提单、对账、看趋势。做单先核档案和指定单号，一次说清缺什么、哪里办不了。按权限逐项确认保存和审批。",
   "author": {
     "name": "谷神仓储"

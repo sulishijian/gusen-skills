@@ -88,6 +88,40 @@ class SkillTests(unittest.TestCase):
                             if key in args:
                                 self.assertIsInstance(json.loads(args[key]), dict)
 
+    def test_report_tool_arguments(self):
+        """A fresh conversation may see just the agent, the report skill or the stats skill."""
+        report = ROOT / "skills/wms/wms-report-query/SKILL.md"
+        agent = EXPERT / "agents/guthon-warehouse-assistant.md"
+        stats = EXPERT / "skills/wms-warehouse-stats/SKILL.md"
+        for entry in (report, agent, stats):
+            with self.subTest(entry=entry):
+                text = entry.read_text(encoding="utf-8")
+                examples = re.findall(r"```json\n(.*?)\n```", text, re.S)
+                examples.extend(re.findall(r"`(\{[^`\n]*\})`", text))
+                operations = set()
+                for block in examples:
+                    call = json.loads(block)
+                    if not isinstance(call, dict) or "pageId" not in call:
+                        continue
+                    self.assertLessEqual(set(call), {"pageId", "operation", "filters", "pageNo", "pageSize"})
+                    self.assertTrue(all(isinstance(value, str) for value in call.values()))
+                    self.assertRegex(call.get("pageNo", "1"), r"^[1-9]\d*$")
+                    self.assertIn(int(call.get("pageSize", "50")), range(1, 101))
+                    filters = json.loads(call.get("filters", "{}"))
+                    self.assertIsInstance(filters, dict)
+                    if call.get("operation") == "SEARCH" and filters.get("kind") == "REPORT":
+                        self.assertEqual(call["pageId"], "SEARCH")
+                        self.assertEqual(set(filters), {"keyword", "kind"})
+                        self.assertTrue(filters["keyword"].strip())
+                        operations.add("search")
+                    if call.get("operation") == "ANALYZE":
+                        self.assertIsInstance(filters["where"], dict)
+                        self.assertIsInstance(filters["metrics"], list)
+                        operations.add("analyze")
+                self.assertIn("search", operations)
+                if entry != stats:
+                    self.assertIn("analyze", operations)
+
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertTrue((EXPERT / manifest["avatar"]).is_file())
