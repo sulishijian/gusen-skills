@@ -11,9 +11,11 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 ## 选一次能答全的查询
 
-按 `wms-report-query` 走 `wms.queryReportByPage`。同一报表只搜一次，张数和重量共用结果。外层参数保持对象，`filters` 用 JSON 字符串，页码和页大小也用字符串。例如 `{"pageId":"SEARCH","operation":"SEARCH","filters":"{\"keyword\":\"出库\",\"kind\":\"REPORT\"}","pageNo":"1","pageSize":"100"}`，按业务替换关键词。每个参数值均为字符串。参数校验失败、无回执或拒绝即停，不从其他技能重发。已在同一有效授权下核实的仓库、货主、类型、Schema 不反复查，不例行调员工画像。重名核机构与编码。新业务看当前菜单、来源和字段定义。
+**先选工具。** 查可见报表、统计件重或单据张数，优先找当前连接的 `wms.reportSummary`，所有条件直接传文本。见文末。仅旧项目未提供该工具或需求超出其声明能力时，才预先选择 `wms.queryReportByPage`。权限不明、调用失败或范围不符就停，不换入口。
 
-- **有日分组就一次取齐**。报表的 SEARCH 候选或 SCHEMA 已声明 analysis，且菜单、来源和口径相符，按当前页 ANALYZE 取 where 和所需 metrics。声明 warehouseNameKey 时用该键传库点全名代替库码，不翻库点列表。逐页确认 resolvedWarehouseCode 一致。核实日期键、appliedFilters、mode、指标及各页。BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一，AMOUNT 是组总量，bills 已去重，MISSING_ROWS 非零的指标只报独立完整部分。不按分组行数计张。仅要几列时按 projection 能力用 PICK。模糊筛选不当精确命中，不支持时按原权限查询。
+按 `wms-report-query` 核权。同一报表只搜一次，张数和重量共用结果。参数校验失败、无回执或拒绝即停，不从其他技能重发。已在同一有效授权下核实的仓库、货主、类型、Schema 不反复查，不例行调员工画像。重名核机构与编码。新业务看当前菜单、来源和字段定义。
+
+- **有日分组就一次取齐**。报表的 SEARCH 候选或 SCHEMA 已声明 analysis，且菜单、来源和口径相符，按当前页 ANALYZE 取所需指标。仅原入口用 where 和 metrics。声明 warehouseNameKey 时用该键传库点全名代替库码，不翻库点列表。逐页确认 resolvedWarehouseCode 一致。核实日期键、appliedFilters、mode、指标及各页。BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一，AMOUNT 是组总量，bills 已去重，MISSING_ROWS 非零的指标只报独立完整部分。不按分组行数计张。仅要几列时按 projection 能力用 PICK。模糊筛选不当精确命中，不支持时按原权限查询。
 - **实际进了多少货、几张、几件、多重**。优先同一份覆盖货主、库点、业务日期、状态的获准统计或报表。查生效实收、实提，核冲销，排除预报、通知和提单计划量。以实际数量、重量为准，不能取应收、应提。一次取齐后分算张数和件重，不先查无单位汇总，也不逐单查。只问张数但限定货主、状态或本人经办（单头业务员）也须保留全部条件。
 - **只问单量、哪天单多**。核 BILLS/SCHEMA 和可见类型，同一编码换名或变大小写只计一次。支持时传 warehouseCode、必要的 orgCode。只算张数用 SUM。要趋势、比较或峰值，已声明 TREND 就按 day、week 或 month 一次取整段，直接从 BILL_COUNT 算总数。totalCount 是有记录的周期数。条件不支持时改用能保留全部条件的获准报表，不能拿全库数代替。
 - **这批还剩多少、能给别的单子用吗**。沿用已核批次或码单，交 `wms-stock-query` 重查当前实物和可供，已扣锁定不再扣，不报题外旧货。提单还差多少没拉用 `wms-business-review` 核净实提。
@@ -35,3 +37,14 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 同比看去年同期，环比看上一相邻可比期间。未完月比同期用日数据，整月可按月。两段同口径，标明不同天数。增减为本期减基期，只有基期为正才除以基期算变化率。问多少只报数字和单位，问最多报日期和数值，并列列齐。零张才说“这段时间没有单据”。合计为零不代表没业务。
 
 普通问数不运行脚本、不存明细。仅明确要求复杂离线计算或出图且获准本地处理时，按[本地统计输入](references/chart-input.md)用 [summarize.py](scripts/summarize.py) 复核。重量行按需传 `targetUnit`，未指定按原单位分列。对比用同一份 `comparison`，不算中间日期。另有明确导出权限才可用 [render_chart.py](scripts/render_chart.py) 生成 HTML。分类用柱状图，趋势用折线图。无导出权限只答获准数字。
+
+## 报表请求格式
+
+优先使用 `wms.reportSummary`。参数只有一层，每个值都是文本，省略未用字段。按实际业务替换示例，不固定项目、页面、日期或编码。
+
+- 搜报表 `{"operation":"SEARCH","keyword":"出库实提","kind":"REPORT"}`
+- 搜单种 `{"operation":"SEARCH","keyword":"任务","kind":"BILL"}`
+- 按选定报表统计 `{"operation":"ANALYZE","pageId":"候选返回的页面标识","startDate":"2026-04-01","endDate":"2026-04-30","metric":"weight"}`
+- 仅核唯一单种的开单张数 `{"operation":"SUM","billTypeCode":"候选返回的类型编码","startDate":"2026-04-01","endDate":"2026-04-30"}`
+
+只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 按已核能力加 warehouseName 或 warehouseCode、companyCode。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹、传筛选对象或重发。
