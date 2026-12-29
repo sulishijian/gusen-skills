@@ -221,6 +221,11 @@ class FieldIndex:
         return ""
 
 
+def blank_rows(rows, name, start=1):
+    return [i for i, row in enumerate(rows, start)
+            if name not in row or isinstance(row[name], str) and not row[name].strip()]
+
+
 def prompt(item, label):
     """Use only the visible field caption. Never copy a value, code or hidden label."""
     if not item:
@@ -252,6 +257,8 @@ class Review:
         self.has_content = False
         self.header_defaults = []
         self.opening = ""
+        self.needed = []
+        self.more_needed = False
 
     def add(self, bucket, group, row, field, issue, label=None, order=2, ask=True, **info):
         self.counts[bucket] += 1
@@ -283,6 +290,23 @@ class Review:
         if group != "header" and not fields.required:
             self.add("missingOrInvalid", group, number, "", "本行没有有效值", ask=fields.can_fill)
 
+    def collect_needed(self, group, rows, fields, by_name, minimum):
+        """Collect visible blanks per field, including required rows not yet entered."""
+        shortage = max(0, minimum - len(rows))
+        if self.counts["unmapped"] or self.more_needed or not (rows or shortage):
+            return
+        for ident, label, _ in fields.required:
+            if not (isinstance(label, str) and LABEL.fullmatch(label) and fields.labels.get(label) == ident):
+                continue
+            name = label if by_name else ident
+            empty = blank_rows(rows, name, 0 if group == "header" else 1)
+            if not empty and not shortage:
+                continue
+            if len(self.needed) >= MAX_ITEMS:
+                self.more_needed = True
+                return
+            self.needed.append(dict(group=group, label=label, rows=empty, extraRows=shortage))
+
     def group_question(self, group, rows, fields, by_name):
         """Use the full section, even when the preview stopped at 50 findings."""
         item = self.first
@@ -297,8 +321,7 @@ class Review:
         if group == "header" or item["issue"] != "必填":
             return
         name = label if by_name else ident
-        empty = [i for i, row in enumerate(rows, 1)
-                 if name not in row or isinstance(row[name], str) and not row[name].strip()]
+        empty = blank_rows(rows, name)
         if len(empty) > 1:
             self.question = shared["blank_question"](empty, label)
 
@@ -315,7 +338,8 @@ class Review:
             self.question = f"这次有对应的{self.opening}吗？"
         status = "draft_checked" if checked else "draft_only"
         return dict(self.items, status="needs_review" if first else status,
-                    counts=self.counts, truncated=any(n > MAX_ITEMS for n in self.counts.values()),
+                    counts=self.counts, truncated=self.more_needed or any(n > MAX_ITEMS for n in self.counts.values()),
+                    needed=[] if unmapped else self.needed,
                     first=first, question="" if unmapped else self.question,
                     pageRulesKnown=complete,
                     message="还没有本次录入的内容，草稿未保存。" if empty else "草稿未保存。")
@@ -451,6 +475,7 @@ def plan(job):
         by_name = draft.get("fieldMode") == "labels"
         for number, row in enumerate(rows, 0 if group == 'header' else 1):
             inspect_row(review, group, number, row, compiled, rich, by_name)
+        review.collect_needed(group, rows, compiled, by_name, minimum)
         review.group_question(group, rows, compiled, by_name)
     require(field_count)
     return review.result(rich and "variant" not in schema and not schema.get("partial", False)

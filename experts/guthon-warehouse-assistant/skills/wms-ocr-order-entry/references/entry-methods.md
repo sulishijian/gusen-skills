@@ -2,13 +2,17 @@
 
 “现货还有多少、汇总昨天出库、配码了没、能不能换码”只查数量、进度或能力。员工说“这个帮我转一下”时，按上下文区分换货主、挪库位、给待配行选实物。只说“普通出库”先问“先安排发货，还是车已经提走了？”已知环节再分直接选货和引用原单。新单不能问系统还未生成的目标单号。直接做汇总出库实提，先问“这车用哪个汇总批？”再核该批已配码单和实提凭据。本人未保存草稿只定位草稿和行号，不用正式单号。已有提单或通知且要求按原单办时保留原关联。“先配码，别出库”只核明细。“期转现”“现货贸易入库”“预过户”各有独立业务，不能拆词套用。
 
-先按[当前表单](warehouse-order-flows.md)核实单据及变体。以下为业务示例，以本项目、本人、当前机构和部门的实际能力为准。选一个匹配的入口，复用本次已核实结果。无权、未开放、缺少关键联动、来源相反或验证失败时停止，不去掉来源、换方式或试写。员工只需知道结果或下一项缺什么。
+先按[当前表单](warehouse-order-flows.md)核实单据及变体。以下为业务示例，以本项目、本人、当前机构和部门的实际能力为准。选一个匹配的入口，复用本次已核实结果。无权、未开放、缺少关键联动、来源相反或验证失败时停止，不去掉来源、换方式或试写。
+
+**按指定单办理时只核原号。** 先分清外来凭据和上游系统号。保留员工指定的单种、原号、货主、仓库及指定行，精确核对直接上游。已给足选批条件时优先查该单可办行，核对返回原号、批次和范围。空结果、错号、信息冲突或无法核实时停止，提示核对原单号或原单状态。禁止删条件、翻同客户历史、按日期或件重找相似单、改走无来源入口或拿别单试预检。员工主动更正后再按新号核实。
 
 ## 常规来源与选货提单
 
-- “明天要来两车先报一下”用入库预报。“先开普通收货通知，不挂预报”用收货通知的普通入库，仅当本次 `ordinaryReceiving` 为布尔 true。不因找不到预报就改办普通。两者均不传来源、核销和实绩。
+- “明天要来两车先报一下”用入库预报。“没报过，先登记收货”“先开普通收货通知，不挂预报”用收货通知的普通入库，仅当本次 `ordinaryReceiving` 为布尔 true。不因忘了预报号、找不到预报就改办普通。两者均不传来源、核销和实绩。只有明确直接记实收入库且不走通知，才核现货入库。
 - “按预报开通知”是收货通知的预报入库。“按收货通知记实收”是入库单的收货入库，实收和核销分别核实。“按提单安排发货”是发货通知。“按通知记这车提了多少”才是出库实提。按当前有效上游的可办批次、余额与占用核对，通知量不能代实绩。
-- 以上收发用 `wms.warehouseFlowEntry` 的 `orderSchema`，入库预报、收货通知、入库、发货通知、出库实提对应 stage 分别为 FORECAST、RECEIVING、ENTER、OCONSIGN、OWNEROUT。核对 `schema_ready`、FLOW1、stage、billType、上游和权限。按该入口 `resolve` 核实档案。需要按来源选批且已开放时，resolve 带 stage、sourceLookup 布尔 true、sourceNo 和货主与仓库全称及编码，核本次 source_candidates 的 items。无来源不传 sourceLookup。
+- 以上收发用 `wms.warehouseFlowEntry` 的 `orderSchema`，入库预报、收货通知、入库、发货通知、出库实提对应 stage 分别为 FORECAST、RECEIVING、ENTER、OCONSIGN、OWNEROUT。核对 `schema_ready`、FLOW1、stage、billType、上游和权限。
+- `resolve` 需同时带 stage、company 和 warehouse。缺一先补，不猜。只给名称返回的 candidates 仅为候选，分别核 owners 与 warehouses。任一方未核清即停，不再用画像枚举库点或调报表，不要删掉名称中的数字。双方均唯一精确匹配或已选定时带全称和 companyCode、warehouseCode 复核，下一步 sku 或来源匹配会同时复核，不单独重复查。
+- 普通收货匹配物资时另带 sku（product、material、spec、origin），不拿历史收货记录代查档案。仅当按来源选批且已开放时，另带 sourceLookup 布尔 true 和 sourceNo。核本次 source_candidates 的 items，空列表只说明当前范围未核实可办批次，停止办理。
 - 仅当 FLOW1 的 `previewOrder` 为布尔 true 且资料齐备才传 operation 为 previewOrder、stage、header、lines。需来源时带 header.sourceNo 和每行 sourceBatch，收货通知和入库带 entryType 与 complete 字符串 0。入库另核 sourceQuantity、sourceWeight。发货与实提不自行加 entryType。不能把动态表单标识传入 FLOW1。
 - “给客户开提单，就用这两卷”按[选货提单](gme-pickup.md)核实 `wms.orderEntry` 的现货发货，指定汇总批则核汇总发货。先开需求后配货用下方待配提单。没说是否选货时先问，不能凭“明细发货”四个字确定要占库存。
 
