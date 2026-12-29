@@ -127,6 +127,10 @@ class SkillTests(unittest.TestCase):
                         required = {"operation", "startDate", "endDate"}
                         if op == "ANALYZE":
                             required.update(("pageId", "metric"))
+                            if "keyword" in args:
+                                required.update(("keyword", "warehouseName"))
+                                self.assertNotIn("companyCode", args)
+                                summary.add("OWNER")
                             self.assertIn(args["metric"], ("bills", "weight", "quantity", "all"))
                         else:
                             self.assertEqual(op, "SUM")
@@ -134,7 +138,7 @@ class SkillTests(unittest.TestCase):
                         self.assertEqual(set(args), required)
                         self.assertLessEqual(args["startDate"], args["endDate"])
                         summary.add(op)
-            self.assertEqual(summary, {"BILL", "REPORT", "ANALYZE", "SUM"})
+            self.assertEqual(summary, {"BILL", "REPORT", "ANALYZE", "SUM", "OWNER"})
             if entry == ROOT / "skills/wms/wms-report-query/SKILL.md":
                 self.assertLessEqual({"SEARCH", "ANALYZE"}, legacy)
 
@@ -150,6 +154,10 @@ class SkillTests(unittest.TestCase):
             self.assertNotIn("queryReportByPage", tail)
             self.assertNotIn("普通仓储入库", body)
             self.assertIn("核心业务词", tail)
+            self.assertIn("ownerNameKey", tail)
+            self.assertIn("appliedFilters.ownerName", tail)
+            self.assertNotIn("searchOwners", tail)
+            self.assertIn("queryable=true", tail)
 
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))

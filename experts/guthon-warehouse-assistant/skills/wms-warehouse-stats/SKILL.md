@@ -42,11 +42,12 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 优先使用 `wms.reportSummary`。参数只有一层，每个值都是文本，省略未用字段。按实际业务替换示例，不固定项目、页面、日期或编码。
 
-没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
+可见菜单中 queryable=false 的项目须标明“暂不可查”，只问能查哪些就只列 queryable=true。没给报表全名时，首搜只用核心业务词。例如“进了多少”搜“入库”，“拉走多少”搜“出库实提”。仓储、期货等菜单分类留到结果中辨别，不拼进关键词。同一业务已命中不再换词。
 
 - 搜报表 `{"operation":"SEARCH","keyword":"出库实提","kind":"REPORT"}`
 - 搜单种 `{"operation":"SEARCH","keyword":"任务","kind":"BILL"}`
 - 按选定报表统计 `{"operation":"ANALYZE","pageId":"候选返回的页面标识","startDate":"2026-04-01","endDate":"2026-04-30","metric":"weight"}`
+- 指定货主和库点，候选 analysis 声明 ownerNameKey 与 warehouseNameKey 时 `{"operation":"ANALYZE","pageId":"所选报表","keyword":"货主原全名","warehouseName":"仓库原全名","metric":"all","startDate":"2026-04-01","endDate":"2026-04-30"}`
 - 仅核唯一单种的开单张数 `{"operation":"SUM","billTypeCode":"候选返回的类型编码","startDate":"2026-04-01","endDate":"2026-04-30"}`
 
-只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 按已核能力加 warehouseName 或 warehouseCode、companyCode。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。
+只问重量用 weight，数量用 quantity，报表张数用 bills，三项都要才用 all。ANALYZE 中 keyword 专指货主原全名，按 ownerNameKey 声明使用，和已核实的 companyCode 二选一。库点用 warehouseName 或 warehouseCode。每张表都要保留相同范围，核对 appliedFilters.ownerName、库点及日期。货主或仓库未核实就停，不能去掉条件、猜成零或转去做单。SUM 只接受仓库编码及对应机构编码。日期按业务时区，本月截至今天。只有续页才加 pageNo 文本。禁止额外包裹或传筛选对象。若校验失败，不删条件、不换指标、不重发，也不从工具备注推断项目名。
