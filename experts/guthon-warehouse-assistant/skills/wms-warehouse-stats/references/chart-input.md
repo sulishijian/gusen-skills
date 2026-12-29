@@ -41,7 +41,7 @@
 
 ## 直接用 ANALYZE 原页
 
-仅当目标页明确支持时使用。顶层 `analyzePages` 放入同一报表、同一请求的原始回包数组，按原页码排序。和 `rows`、`points`、`trendPages` 互斥。分组汇总没有明细键，禁止改成原始行。无需把同一份多指标数据再查一遍。
+仅当目标页明确支持时使用。where 使用 warehouseName 时，保留各页返回的 resolvedWarehouseCode，不混传 WAREHOUSE_CODE。名称或解析库码不一致时停止。顶层 `analyzePages` 放入同一报表、同一请求的原始回包数组，按原页码排序。和 `rows`、`points`、`trendPages` 互斥。分组汇总没有明细键，禁止改成原始行。无需把同一份多指标数据再查一遍。
 
 - 顶层保留已核实的 `pageId`、`dateField`、`start`、`end`、`grain` 和 `filters` 请求对象。后者包含原始 `where`、`metrics`。起止筛选名根据该页日期列核对，如日期列为 `MOVE_DATE` 时使用 `_MOVE_DATE_DATE_START_` 和 `_MOVE_DATE_DATE_END_`。若还声明了 `warehouseCode`、`ownerCode`、`orgCode`、`menuPath` 或 `sourceTables`，也必须和回显相符。旧页、换库前的页都不能混用。
 - 只看当次要回答的 `metric`，取 `bills`、`weight` 或 `quantity`。张数仅统计这一范围内命中明细的不同单头，不加总重叠范围。默认显示报表标题，可传 `group` 明确名称。按天核对 `BUSINESS_DAY`、`SOURCE_UNIT`、`AMOUNT`、`MISSING_ROWS`，可按周或月重分组。重量可选 `targetUnit`。日期比较沿用 `comparison`。画图另保留标题、范围、图形和导出权限。

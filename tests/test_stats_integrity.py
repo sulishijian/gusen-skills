@@ -184,6 +184,26 @@ class StatisticsIntegrity(unittest.TestCase):
         self.blocked(report)
         self.assertTrue(summarize(dict(report, acceptedContains=["MATERIAL_NAME"])))
 
+    def test_warehouse_name_must_resolve_to_one_consistent_authorized_code(self):
+        report = self.analysis()
+        where = report["filters"]["where"]
+        where["warehouseName"] = "示例库"
+        code = where.pop("WAREHOUSE_CODE")
+        for page in report["analyzePages"]:
+            page.update(appliedFilters=dict(where), resolvedWarehouseCode=code)
+        self.assertTrue(summarize(report))
+        self.blocked(dict(report, warehouseCode="different"))
+        self.blocked(dict(report, warehouseName="另一库"))
+        page["resolvedWarehouseCode"] = "different"
+        self.blocked(report)
+        del page["resolvedWarehouseCode"]
+        self.blocked(report)
+        page["resolvedWarehouseCode"] = code
+        where["WAREHOUSE_CODE"] = code
+        for page in report["analyzePages"]:
+            page["appliedFilters"] = where.copy()
+        self.blocked(report)
+
     def test_analysis_new_warehouse_or_empty_baseline(self):
         report = self.analysis()
         for page in report["analyzePages"]:

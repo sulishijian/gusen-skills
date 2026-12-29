@@ -20,9 +20,9 @@ description: 谷神仓储智能问数。按员工日常说法查报表、库存�
 ## 实际进出多少、哪天最忙
 
 1. 问货量不走无单位的旧统计。按业务用 `wms.queryReportByPage` 的 SEARCH（kind=REPORT），例如普通收货看入库报表，实际拉走看出库实提报表。以本连接菜单和来源定页，不按同名首项猜。只问张数且能保留全部条件时优先 BILLS 的 SUM 或 TREND。
-2. 同一有效授权和时点下沿用已核实的范围。首次按库名查用 `wms.personProfile` 的 WAREHOUSES 每页 100，按完整名称唯一核库，不另查 PROFILE。指定货主只在有权且支持时用 `wms.orderEntry` 只读 `searchOwners`，keyword 为原全名，核 candidates 完整、hasMore=false、全名唯一。不得把做单权限当查询权限。范围已知不重查，拒绝即停。
+2. 同一有效授权和时点下沿用已核实的范围。先搜报表。若已选页的 analysis 或 projection 声明 warehouseNameKey，在 where 里用该键传仓库原全名，与 WAREHOUSE_CODE 二选一。服务端按权限精确核名，不再调画像。核对 appliedFilters 和 resolvedWarehouseCode，每页同码才可合计。同名、拒绝或未定位就停。仅未声明且无已核码时用 `wms.personProfile` 的 WAREHOUSES 每页 100，取齐唯一核名，不查 PROFILE。指定货主只在有权且支持时用 `wms.orderEntry` 只读 `searchOwners`，keyword 为原全名，核 candidates 完整、hasMore=false、全名唯一。不得把做单权限当查询权限。范围已知不重查，拒绝即停。
 3. 已选报表的 SEARCH 候选或 SCHEMA 有 `analysis` 且范围、字段、状态都能核准，直接查该 pageId 的 `ANALYZE`，一次合取员工所问的指标。filters 是序列化一次的 `{"where":{"示例开始字段":"2026-04-01","示例结束字段":"2026-04-30"},"metrics":["bills","quantity","weight"]}`，只保留所需指标。where 用 analysis.startKey 和 endKey **实际值作为键**，保留全部已核条件和前导零。无需再查全表。仅查少量明细用 SCHEMA 已声明的 PICK。参数、权限、旧版及经营分析见[按日问数](references/analytics.md)。
-4. 按 BUSINESS_DAY、METRIC 和 SOURCE_UNIT 核 AMOUNT，MISSING_ROWS 非零停算受影响项。千克按原单位换吨，不能直接加不同单位或再加派生重量。哪天单多与哪天货重分别排名。追问比较复用相同时点和权限下的完整数据，仅补缺口。上期为零只报净增减。默认一句话答完。
+4. 按 BUSINESS_DAY、METRIC 和 SOURCE_UNIT 核 AMOUNT，MISSING_ROWS 非零停算受影响项。件、卷、支等沿用系统原单位，不能按品名猜。千克按原单位换吨，不能直接加不同单位或再加派生重量。哪天单多与哪天货重分别排名。追问比较复用相同时点和权限下的完整数据，仅补缺口。上期为零只报净增减。默认一句话答完。
 
 ## 只核单号
 

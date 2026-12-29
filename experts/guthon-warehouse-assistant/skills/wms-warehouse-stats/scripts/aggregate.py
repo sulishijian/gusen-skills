@@ -418,8 +418,21 @@ def analyze(report):
     if (not isinstance(metrics, list) or metric not in metrics or len(set(metrics)) != len(metrics)
             or not set(metrics) <= {"bills", "quantity", "weight"}):
         raise ValueError("请指定本次获准的单个分析指标")
-    scope = report_scope(dict(report, filters=where))
-    if (_scope_filters(scope) != _scope_filters(normalize(where))
+    effective = dict(where)
+    if "warehouseName" in where:
+        name = where["warehouseName"]
+        resolved = pages[0].get("resolvedWarehouseCode") if isinstance(pages[0], dict) else None
+        if (not isinstance(name, str) or not name or name != name.strip()
+                or "warehouseCode" in normalize(where) or report.get("warehouseName", name) != name
+                or not isinstance(resolved, str) or not resolved or resolved != resolved.strip()
+                or report.get("resolvedWarehouseCode", resolved) != resolved
+                or any(not isinstance(p, dict) or p.get("resolvedWarehouseCode") != resolved for p in pages)):
+            raise ValueError("库点全名与本次匹配结果未核实")
+        effective["WAREHOUSE_CODE"] = resolved
+    elif any(not isinstance(p, dict) or "resolvedWarehouseCode" in p for p in pages):
+        raise ValueError("库点核名结果与查询方式不符")
+    scope = report_scope(dict(report, filters=effective))
+    if (_scope_filters(scope) != _scope_filters(normalize(effective))
             or where.get(f"_{field}_DATE_START_") != report["start"]
             or where.get(f"_{field}_DATE_END_") != report["end"]):
         raise ValueError("分析条件未覆盖完整范围")

@@ -13,7 +13,7 @@ description: 仓储智能问数。算张数、件重，比较峰值、趋势、�
 
 按 `wms-report-query` 走 `wms.queryReportByPage`。已在同一有效授权下核实的仓库、货主、类型、Schema 不反复查，不例行调员工画像。重名核机构与编码。新业务看当前菜单、来源和字段定义。
 
-- **有日分组就一次取齐**。报表的 SEARCH 候选或 SCHEMA 已声明 analysis，且菜单、来源和口径相符，按当前页 ANALYZE 取 where 和所需 metrics。核实日期键、appliedFilters、mode、指标及各页。BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一，AMOUNT 是组总量，bills 已去重，MISSING_ROWS 非零的指标只报独立完整部分。不按分组行数计张。仅要几列时按 projection 能力用 PICK。模糊筛选不当精确命中，不支持时按原权限查询。
+- **有日分组就一次取齐**。报表的 SEARCH 候选或 SCHEMA 已声明 analysis，且菜单、来源和口径相符，按当前页 ANALYZE 取 where 和所需 metrics。声明 warehouseNameKey 时用该键传库点全名代替库码，不翻库点列表。逐页确认 resolvedWarehouseCode 一致。核实日期键、appliedFilters、mode、指标及各页。BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一，AMOUNT 是组总量，bills 已去重，MISSING_ROWS 非零的指标只报独立完整部分。不按分组行数计张。仅要几列时按 projection 能力用 PICK。模糊筛选不当精确命中，不支持时按原权限查询。
 - **实际进了多少货、几张、几件、多重**。优先同一份覆盖货主、库点、业务日期、状态的获准统计或报表。查生效实收、实提，核冲销，排除预报、通知和提单计划量。以实际数量、重量为准，不能取应收、应提。一次取齐后分算张数和件重，不先查无单位汇总，也不逐单查。只问张数但限定货主、状态或本人经办（单头业务员）也须保留全部条件。
 - **只问单量、哪天单多**。核 BILLS/SCHEMA 和可见类型，同一编码换名或变大小写只计一次。支持时传 warehouseCode、必要的 orgCode。只算张数用 SUM。要趋势、比较或峰值，已声明 TREND 就按 day、week 或 month 一次取整段，直接从 BILL_COUNT 算总数。totalCount 是有记录的周期数。条件不支持时改用能保留全部条件的获准报表，不能拿全库数代替。
 - **这批还剩多少、能给别的单子用吗**。沿用已核批次或码单，交 `wms-stock-query` 重查当前实物和可供，已扣锁定不再扣，不报题外旧货。提单还差多少没拉用 `wms-business-review` 核净实提。
