@@ -6,8 +6,9 @@ from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 
-from plan_batch import (detail_restricted, field_set, header_fields, incomplete, permission_layers,
-                        require_fields, strict_json, verified_scope)
+from plan_batch import (check_date_fields, check_detail_fields, check_restrictions, detail_restricted,
+                        field_name, field_set, header_fields, incomplete, permission_layers, require_fields,
+                        strict_json, verified_scope)
 
 
 BASE = {"project", "account", "org", "epoch"}
@@ -15,47 +16,64 @@ ROUTE = BASE | {"connection", "member", "role", "department", "pageId", "menuId"
                 "schemaVersion", "permissionVersion"}
 FIELDS = {"visibleFields", "hiddenFields"}
 VERIFIED = {"scopeVerified", "filtersVerified"}
+SCOPE_FLAGS = {"access", "summaryOnly", "detailHidden", "canViewDetail", "detailAllowed", "detailVisible",
+               "canViewHeader", "canView", "allowed", "authorized", "permitted", "queryable", "verified",
+               "success", "revoked", "expired", "scopeIncomplete", "partial", "complete", "truncated",
+               "denied", "error", "code", "status", "coverage", "permissions", "missingPages", "gaps"}
+SELECTORS = {"warehouseCode", "orgCode", "startDate", "endDate", "billtypeCode", "dateBasis", "dateField",
+             "filters", "appliedFilters"}
 
 
 def check_identity(item, identity, detail, filters):
     """Local evidence only. Never add these fields to the MCP request."""
-    sources = [item]
-    if "scope" in item:
-        scope = item["scope"]
-        if (not isinstance(scope, dict) or not scope or scope.keys() - ROUTE - FIELDS - VERIFIED
-                or not verified_scope(scope)):
-            raise ValueError("回包权限范围变化")
-        if identity.setdefault("scope", frozenset(scope)) != scope.keys():
-            raise ValueError("回包权限范围变化")
-        sources.append(scope)
-    for source in sources:
-        for key in VERIFIED.intersection(source):
-            identity[key] = source[key]
-        for key in ROUTE.intersection(source):
-            value = source[key]
-            if (not isinstance(value, str) or not value or value != value.strip()
-                    or identity.setdefault(key, value) != value):
-                raise ValueError("回包身份或权限范围变化")
-        for key in FIELDS.intersection(source):
-            fields = field_set(source[key])
-            if identity.setdefault(key, fields) != fields:
-                raise ValueError("可见字段范围变化")
-        require_fields(source, {"DETAIL_ID"} if detail else header_fields(filters))
+    for key in VERIFIED.intersection(item):
+        identity[key] = item[key]
+    for key in ROUTE.intersection(item):
+        value = item[key]
+        if (not isinstance(value, str) or not value or value != value.strip()
+                or identity.setdefault(key, value) != value):
+            raise ValueError("回包身份或权限范围变化")
+    for key in FIELDS.intersection(item):
+        fields = field_set(item[key])
+        if identity.setdefault(key, fields) != fields:
+            raise ValueError("可见字段范围变化")
+    if detail:
+        check_detail_fields(item)
+    else:
+        require_fields(item, header_fields(filters))
 
 
 def check_access(item, *, row=False, partial=False, detail=False, identity=None, filters=None):
     """Reject explicit denials before using any cached fields or duplicate rows."""
-    if not isinstance(item, dict):
-        raise ValueError("单据回包格式错误")
-    if identity is not None:
-        check_identity(item, identity, detail, filters)
-    if filters is not None:
-        for key in ("filters", "appliedFilters"):
-            if key in item:
-                if item[key] != filters:
-                    raise ValueError("页面筛选与请求不符")
-                if identity is not None:
-                    identity[key] = True
+    header_only = False
+    for layer in permission_layers(item):
+        if "scope" in layer:
+            scope = layer["scope"]
+            if (not isinstance(scope, dict) or not scope
+                    or scope.keys() - ROUTE - FIELDS - VERIFIED - SCOPE_FLAGS - SELECTORS
+                    or (scope.keys() & SELECTORS and filters is None)):
+                raise ValueError("回包权限范围变化")
+        if identity is not None:
+            check_identity(layer, identity, detail, filters)
+        if filters is not None:
+            if row and layer is item:
+                # A business row may carry other columns. Its own echoes remain binding.
+                check_restrictions({k: layer[k] for k in ("filters", "appliedFilters") if k in layer}, filters)
+            else:
+                check_restrictions(layer, filters)
+            if identity is not None:
+                for key in ("filters", "appliedFilters"):
+                    if key in layer:
+                        identity[key] = True
+                if "startDate" in filters and not (row and layer is item):
+                    for key in ("dateBasis", "dateField"):
+                        if key in layer and identity.setdefault(key, layer[key]) != layer[key]:
+                            raise ValueError("日期口径变化")
+        header_only |= check_layer(layer, row and layer is item, partial, detail)
+    return header_only
+
+
+def check_layer(item, row, partial, detail):
     flags = ("canView", "canViewHeader", "allowed", "authorized", "permitted", "queryable", "verified", "success")
     access = str(item.get("access", "detail")).strip().lower()
     header_only = access == "header" or detail_restricted(item)
@@ -67,12 +85,9 @@ def check_access(item, *, row=False, partial=False, detail=False, identity=None,
             or item.get("code", "OK") not in success or (not row and status not in success)
             or status in ("ERROR", "FAILED", "DENIED", "FORBIDDEN", "UNAUTHORIZED", "E_PERMISSION_DENIED",
                           "PERMISSION_DENIED", "401", "403", "无权限", "无权",
-                          "REPORT_SCOPE_UNAVAILABLE", "E_REPORT_SCOPE")
+                          "REPORT_SCOPE_UNAVAILABLE", "E_REPORT_SCOPE", "REVOKED", "EXPIRED")
             or (not partial and incomplete(item))):
         raise ValueError("单据可见范围或回包状态未核实，停止该范围")
-    for layer in ("coverage", "permissions"):
-        if layer in item:
-            header_only |= check_access(item[layer], detail=detail, partial=partial, identity=identity, filters=filters)
     return header_only
 
 
@@ -84,11 +99,21 @@ def integer(value, minimum):
     return value
 
 
-def check_date(row, basis, start, end):
+def verify_aliases(row, columns):
+    """Conflicting spellings cannot be resolved by preferring a convenient value."""
+    expected = {field_name(k): v for k, v in columns.items()}
+    for key, value in row.items():
+        alias = field_name(key)
+        if alias in expected and expected[alias] != value:
+            raise ValueError("同一字段的返回值不一致")
+
+
+def check_date(row, basis, start, end, source=None):
     if row.get("DATE_BASIS", basis) != basis:
         raise ValueError("单头与清单的日期口径不一致")
     if basis not in ("BILL_DATE", "SYSTEM_DATE"):
         return
+    verify_aliases(row, {"DATE_BASIS": basis, **{k: row[k] for k in ("BILL_DATE", "SYSTEM_DATE") if k in row}})
     # 系统日期也可投影为 BILL_DATE。两个值都出现时须为同一天。
     value = row.get("BILL_DATE", row.get(basis))
     if not isinstance(value, str):
@@ -98,6 +123,10 @@ def check_date(row, basis, start, end):
         system = row["SYSTEM_DATE"]
         if not isinstance(system, str) or day != datetime.fromisoformat(system).date():
             raise ValueError("系统日期与清单日期冲突")
+    if source in row:
+        original = row[source]
+        if not isinstance(original, str) or day != datetime.fromisoformat(original).date():
+            raise ValueError("清单原始日期与展示日期冲突")
     if not start <= day <= end:
         raise ValueError("清单日期超出原查询期间")
 
@@ -116,8 +145,9 @@ def match_list(data):
     if not isinstance(filters, dict):
         raise ValueError("请提供实际清单筛选对象")
     base = {}
+    header_only = False
     if "scope" in data:
-        check_access({"scope": data["scope"]}, identity=base, filters=filters)
+        header_only = check_access({"scope": data["scope"]}, identity=base, filters=filters)
         if not BASE <= data["scope"].keys():
             raise ValueError("缺少当前查询身份或权限范围")
     many = "billCodes" in filters
@@ -144,6 +174,8 @@ def match_list(data):
                 dimensions[column] = value
         if filters.keys() - {"warehouseCode", "orgCode"} != {"billtypeCode", "startDate", "endDate"}:
             raise ValueError("清单须限定一种类型和起止日期，含其他筛选的请求请按原报表核对")
+        if not all(isinstance(filters[key], str) for key in ("startDate", "endDate")):
+            raise ValueError("请核对查询起止日期")
         start, end = date.fromisoformat(filters["startDate"]), date.fromisoformat(filters["endDate"])
         if start > end or start.isoformat() != filters["startDate"] or end.isoformat() != filters["endDate"]:
             raise ValueError("请核对查询起止日期")
@@ -156,19 +188,19 @@ def match_list(data):
     counts = None
     headers = set()
     identity = None
-    header_only = False
     for page in pages:
         # Older pages sometimes repeat only part of the account context. Retain
         # that binding, but require route and field proofs on every scoped page.
         observed = base.copy()
-        observed.update((k, v) for k, v in (identity or {}).items() if k in BASE or k == "scope")
+        observed.update((k, v) for k, v in (identity or {}).items() if k in BASE)
         header_only |= check_access(page, partial=True, identity=observed, filters=filters)
         if page.get("code") not in ("OK", "PARTIAL") or page.get("mode") != mode:
             raise ValueError("清单未成功，按原返回原因处理；权限拒绝时停止该范围")
         coverage = page.get("coverage", {})
         if not isinstance(coverage, dict):
             raise ValueError("清单未返回有效的覆盖信息")
-        if any(incomplete(layer) for layer in permission_layers(page)):
+        if any(incomplete(layer) or (bill_type and layer.get("visibleTypes", 1) != 1)
+               for layer in permission_layers(page)):
             blocks.add("数据覆盖不完整")
         # A partial response can hide restricted types entirely, even when unavailableTypes is empty.
         current = (coverage.get("visibleTypes"), coverage.get("queriedTypes"))
@@ -183,7 +215,6 @@ def match_list(data):
         if dimensions and page.get("appliedFilters") != filters:
             raise ValueError("清单回传的筛选范围不一致或缺失")
         paging = page["pagination"]
-        header_only |= check_access(paging, identity=observed, filters=filters)
         number = integer(paging["pageNo"], 1)
         size = integer(paging["pageSize"], 1)
         count = integer(paging["totalCount"], 0)
@@ -204,6 +235,16 @@ def match_list(data):
                 basis = rows[0]["DATE_BASIS"]
             if basis not in ("BILL_DATE", "SYSTEM_DATE"):
                 blocks.add("日期口径待核")
+            if observed.get("dateBasis", basis) != basis:
+                raise ValueError("清单日期口径与请求不符")
+            field = page.get("dateField")
+            verify_aliases(page, {"DATE_BASIS": basis, "DATE_FIELD": field})
+            if (observed.get("dateField", field) != field
+                    or (basis == "BILL_DATE" and field == "SYSTEM_DATE")):
+                raise ValueError("清单日期来源与请求不符")
+            # Permissions may have been supplied on the local scope, page, pagination or a nested row.
+            projected = {"BILL_DATE"} if any("BILL_DATE" in row for row in rows) else set()
+            check_date_fields({k: list(observed[k]) for k in FIELDS.intersection(observed)}, basis, field, projected)
         signature = (size, count, basis, None if many else page.get("dateField"))
         if scope is not None and scope != signature:
             raise ValueError("页大小、总数或日期口径变化，暂停合并")
@@ -221,14 +262,17 @@ def match_list(data):
         for position, row in enumerate(rows, 1):
             code = row["BILL_CODE"]
             kind = row["BILL_TYPE_CODE"]
-            if (not isinstance(kind, str) or not kind.strip() or (bill_type and kind != bill_type)
+            verify_aliases(row, {"BILL_TYPE_CODE": kind, "BILL_CODE": code, **dimensions})
+            if (not isinstance(kind, str) or not kind.strip() or kind.strip() != kind or (bill_type and kind != bill_type)
                     or not isinstance(code, str) or not code.strip() or code != code.strip()):
                 raise ValueError("清单类型或单号格式不符")
             if many:
                 if code not in hits:
                     raise ValueError("返回单号不在本批范围内")
             else:
-                check_date(row, basis, start, end)
+                if field:
+                    verify_aliases(row, {"DATE_FIELD": field})
+                check_date(row, basis, start, end, field)
                 if any(row.get(column) != expected for column, expected in dimensions.items()):
                     raise ValueError("返回单头不属于已选仓库或机构")
             # 只在出现同号候选时序列化，保留原始字段和类型的精确比对。

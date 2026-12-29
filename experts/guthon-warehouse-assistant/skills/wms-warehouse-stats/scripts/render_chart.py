@@ -6,7 +6,8 @@ from decimal import Decimal
 from html import escape
 from pathlib import Path
 
-from aggregate import check_source, load_report, source_fields
+from aggregate import (amount, calendar_date, check_pages, check_source, load_report,
+                       report_scope, source_fields, validate_unit)
 from summarize import changes, length_note, overview, timelines
 
 
@@ -14,10 +15,35 @@ def single_series(report):
     points = report["points"]
     if not isinstance(points, list) or not points:
         raise ValueError("请提供至少一个分组")
+    if "targetUnit" in report or report.get("gaps"):
+        raise ValueError("已有分组须按原单位展示，缺数位置传 null")
+    unit = report["unit"]
+    validate_unit(unit, report.get("metric"))
+    scope = report_scope(report)
+    evidence = dict(fields=source_fields(report, scope), identity={})
+    check_source(report, **evidence)
+    check_pages(report, len(points), scope, evidence)
+    seen = set()
     for point in points:
         if not isinstance(point, (list, tuple)) or len(point) != 2 or not isinstance(point[0], str):
             raise ValueError("分组需要文本标签和数值")
+        label, value = point
+        if not label or label.strip() != label or label.casefold() in seen:
+            raise ValueError("分组名称为空或重复")
+        seen.add(label.casefold())
+        if value is not None:
+            if type(value) not in (int, float, Decimal):
+                raise ValueError("分组数值必须为数字或 null")
+            number = amount(value)
+            if unit == "张" and number < 0 or unit in ("张", "卷") and number != number.to_integral_value():
+                raise ValueError("请核对张数或整卷数量")
     labels, values = zip(*points)
+    if all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", label) for label in labels):
+        dates = [calendar_date(label) for label in labels]
+        if (dates != sorted(dates)
+                or "startDate" in scope and dates[0] < calendar_date(scope["startDate"])
+                or "endDate" in scope and dates[-1] > calendar_date(scope["endDate"])):
+            raise ValueError("日期分组未升序或超出已核实的期间")
     return {"unit": report["unit"], "labels": labels, "series": {report["unit"]: values}}
 
 
@@ -163,13 +189,15 @@ def draw(panel, kind, grain=None):
             f'<section><table><tr><th>分组</th>{headers}</tr>{"".join(rows)}</table></section>')
 
 
-def check_export(item):
+def check_export(item, selected=None):
     if (not isinstance(item, dict) or any(item.get(k, True) is not True for k in ("canExport", "exportAllowed"))
             or item.get("exportDenied", False) is not False):
         raise ValueError("当前范围未获准导出")
-    for key in ("rows", "trendPages", "pages", "items"):
+    for key in ("rows", "trendPages", "pages", "items", "sourcePages", "analyzePages", "gaps"):
         for child in item.get(key, []):
-            check_export(child)
+            if key == "rows" and selected is not None and isinstance(child, dict) and child.get("METRIC") != selected:
+                continue
+            check_export(child, item.get("metric") if key == "analyzePages" else None)
     for key in ("coverage", "pagination", "permissions"):
         if key in item:
             check_export(item[key])
@@ -204,13 +232,14 @@ def comparison_panel(panel, slices, windows):
 
 
 def render(report):
-    check_source(report, fields=source_fields(report) if isinstance(report, dict) and "points" in report else ())
     check_export(report)
+    if not isinstance(report.get("permissions", {}), dict):
+        raise ValueError("请核实当前导出权限")
     if not any(src.get(key) is True for src in (report, report.get("permissions", {}))
                for key in ("canExport", "exportAllowed")):
         raise ValueError("须先核实当前范围的导出权限")
-    if report["kind"] not in ("bar", "line") or len({"rows", "points", "trendPages"} & report.keys()) != 1:
-        raise ValueError("请选择 bar 或 line，提供 rows、points 或 trendPages 其中一种")
+    if report["kind"] not in ("bar", "line") or len({"rows", "points", "trendPages", "analyzePages"} & report.keys()) != 1:
+        raise ValueError("请选择 bar 或 line，并提供唯一的获准统计来源")
     grain = None
     intro = ""
     if "points" in report:
