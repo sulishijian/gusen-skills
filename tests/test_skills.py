@@ -122,19 +122,23 @@ class SkillTests(unittest.TestCase):
                 if entry != stats:
                     self.assertIn("analyze", operations)
 
-    def test_deferred_report_search_matches_direct_call(self):
+    def test_report_search_templates_are_flat(self):
         for page in (EXPERT / "agents/guthon-warehouse-assistant.md",
                      ROOT / "skills/wms/wms-report-query/SKILL.md"):
             with self.subTest(page=page):
                 text = page.read_text(encoding="utf-8")
-                blocks = [json.loads(s) for s in re.findall(r"```json\n(.*?)\n```", text, re.S)]
-                wrapped = [b["params"] for b in blocks if "params" in b]
-                self.assertTrue(wrapped)
-                for params in wrapped:
-                    self.assertIn(params, blocks)
-                    self.assertEqual(params["operation"], "SEARCH")
-                    self.assertEqual(json.loads(params["filters"])["kind"], "REPORT")
-                    self.assertTrue(all(isinstance(v, str) for v in params.values()))
+                blocks = re.findall(r"```json\n(.*?)\n```", text, re.S)
+                blocks.extend(re.findall(r"`(\{[^`\n]*\})`", text))
+                searches = set()
+                for block in blocks:
+                    args = json.loads(block)
+                    self.assertFalse({"params", "parameters"} & args.keys())
+                    if args.get("operation") == "SEARCH" and len(args) == 3:
+                        self.assertEqual(set(args), {"pageId", "operation", "filters"})
+                        filters = json.loads(args["filters"])
+                        self.assertTrue(filters["keyword"].strip())
+                        searches.add(filters["kind"])
+                self.assertLessEqual({"BILL", "REPORT"}, searches)
 
     def test_expert_registration(self):
         manifest = json.loads((EXPERT / ".codebuddy-plugin/plugin.json").read_text(encoding="utf-8"))
