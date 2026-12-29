@@ -1,5 +1,6 @@
 """Synthetic offline checks for source identity, scope and field visibility during paging."""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -44,6 +45,27 @@ def page(number):
 
 
 class BatchScopeTests(unittest.TestCase):
+    def test_report_example_keeps_each_code_on_the_selected_page(self):
+        doc = ROOT / "skills/wms-report-query/references/reports.md"
+        examples = [json.loads(text) for text in
+                    re.findall(r"```json\n(.*?)\n```", doc.read_text(encoding="utf-8"), re.S)]
+        search, = (item for item in examples if item["operation"] == "SEARCH")
+        self.assertEqual(json.loads(search["filters"])["kind"], "REPORT")
+        batch, = (item for item in examples if item["operation"] == "BATCH")
+        rows = json.loads(batch["filters"])["requests"]
+        self.assertEqual(len({row["pageId"] for row in rows}), 1)
+        self.assertEqual([row["filters"]["DOC_NO"] for row in rows], ["0001", "0002"])
+        for row in rows:
+            row["filters"].update(WAREHOUSE_CODE="007", COMPANY_CODE="013")
+        cap = dict(CAP, reportOperations=["REPORT"])
+        request, = prepare({"batch": cap, "requests": rows + [rows[0]]})
+        self.assertEqual(json.loads(request["arguments"]["filters"])["requests"], rows)
+        self.assertEqual(request["sourceIndices"], [[1, 3], [2]])
+        for flags in ({"reportOperations": ["QUERY"]}, {"permissions": {"queryable": False}},
+                      {"access": "SUMMARY"}, {"coverage": {"canViewDetail": False}}):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                prepare({"batch": {**cap, **flags}, "requests": rows})
+
     def test_52_rows_use_one_typed_lookup_with_original_positions(self):
         unique = ["01", "1", "Ab", "ab"] + [f"Test-{n}" for n in range(46)]
         rows = [*unique, "01", "ab"]
