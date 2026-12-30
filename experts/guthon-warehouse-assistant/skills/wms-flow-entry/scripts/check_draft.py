@@ -31,12 +31,24 @@ LINE = ("rowId", "quantity", "weight", "quantityUnit", "weightUnit", "product",
 LIMITS = dict(paperNo=30, companyCode=64, warehouseCode=64, company=180, warehouse=120,
               sourceNo=64, rowId=40, sourceBatch=64, coil=64, product=120, material=120,
               spec=160, origin=120, metering=32, quantityUnit=16, weightUnit=16)
-LABELS = dict(paperNo="本次独立凭据号", billDate="业务日期", company="货主", warehouse="仓库",
+LABELS = dict(paperNo="本次独立凭据号", billDate="业务日期", billTime="业务时间", company="货主", warehouse="仓库",
               quantity="数量", weight="重量", quantityUnit="数量单位", weightUnit="重量单位",
               product="品名", material="材质", spec="规格", origin="产地", metering="计量方式",
               sourceBatch="来源批次", sourceQuantity="核销数量", sourceWeight="核销重量", coil="卷号")
 MASS = {"吨", "千克", "公斤", "克", "斤", "磅", "公吨", "t", "kg", "g", "lb"}
 COUNT = {"卷", "件", "根", "张", "支", "捆", "箱", "包", "台", "只", "个", "托", "块", "袋", "桶", "米", "套"}
+
+
+def business_day(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("业务日期格式不符")
+    return date.fromisoformat(value)
+
+
+def bill_time(value):
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?", value):
+        raise ValueError("业务时间格式不符")
+    return value + ":00" if len(value) == 5 else value
 
 
 def ordinary_receiving(data):
@@ -136,10 +148,13 @@ def positive(value):
 
 
 class Draft:
-    def __init__(self, stage, ordinary=False):
+    def __init__(self, stage, ordinary=False, project_day=None):
         self.stage = stage
         self.ordinary = ordinary
         self.header, self.line = contract(stage, ordinary)
+        self.project_day = project_day
+        if project_day is not None:
+            self.header[1].add("billTime")
         self.issues = []
         self.handoff = []
         self.totals = {"quantity": {}, "weight": {}}
@@ -178,13 +193,22 @@ class Draft:
         when = head.get("billDate", "")
         if not missing(when):
             try:
-                if not re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}", when):
-                    raise ValueError
-                business_date = date.fromisoformat(when)
-                if self.stage in ACTUAL and business_date > date.today():
-                    self.flag(0, "billDate", "实绩日期不能在未来")
+                business_date = business_day(when)
             except ValueError:
                 self.flag(0, "billDate", "请核实业务日期，格式为 YYYY-MM-DD")
+            else:
+                # Old date-only drafts keep the offline hint. A timed flow uses
+                # the current project's business date, never the workstation clock.
+                today = self.project_day or date.today()
+                if self.stage in ACTUAL and business_date > today:
+                    self.flag(0, "billDate", "实绩日期不能在未来")
+                elif self.project_day is not None and business_date != today and "billTime" not in head:
+                    self.flag(0, "billTime", "补录或计划日期需核实业务时间")
+        if self.project_day is not None and "billTime" in head:
+            try:
+                bill_time(head["billTime"])
+            except ValueError:
+                self.flag(0, "billTime", "请核实业务时间，格式为 HH:mm:ss 或 HH:mm")
         paper = head.get("paperNo", "")
         self.same_reference = bool(not self.ordinary and SOURCE[self.stage] and not missing(paper)
                                    and paper == head.get("sourceNo"))
@@ -289,6 +313,17 @@ def scoped_draft(base):
     return data
 
 
+def project_day(schema, data):
+    if schema.get("billTimeSupported") is True:
+        try:
+            return business_day(schema.get("businessDate"))
+        except ValueError:
+            raise shared["Verify"]("当前项目业务日未核实，已保留原稿，未保存。") from None
+    if isinstance(data.get("header"), dict) and "billTime" in data["header"]:
+        raise shared["Verify"]("当前入口未核实能保留业务时间，已保留原稿，未保存。")
+    return None
+
+
 def checked_edit(job):
     """Correct one column of existing FLOW1 lines, never a source or row identity."""
     base, edits, fill_only = shared["take_edits"](job, {"rowId", "field", "before", "value"}, MAX_LINES)
@@ -310,7 +345,7 @@ def checked_edit(job):
     candidate = dict(data, lines=lines)
     key = edits[0]["field"]
     touched = {i + 1 for i in positions}
-    result = check(candidate)
+    result = check_fields(candidate, project_day(base["schema"], candidate))
     if ordinary and any(i["reason"] == "本环节不接收此字段" for i in result["issues"]):
         raise shared["Verify"]("普通收货草稿包含不适用的字段，已保留原稿，未保存。")
     unit = MEASURE_UNIT.get(key)
@@ -335,18 +370,24 @@ def revise(job):
 def check(data):
     if isinstance(data, dict) and ("edit" in data or "edits" in data):
         return shared["review_edit"](data, lambda job: checked_edit(job)[1])
-    if isinstance(data, dict) and "expectedSourceNo" in data:
-        try:
+    schema = {}
+    try:
+        if isinstance(data, dict) and ("expectedSourceNo" in data or "schema" in data):
+            schema = data.get("schema")
             data = scoped_draft(data)
-        except shared["Verify"] as exc:
-            return dict(status="needs_review", requiresVerification=True, question="",
-                        message=str(exc), totals={}, issues=[])
+        return check_fields(data, project_day(schema, data) if isinstance(data, dict) else None)
+    except shared["Verify"] as exc:
+        return dict(status="needs_review", requiresVerification=True, question="",
+                    message=str(exc), totals={}, issues=[])
+
+
+def check_fields(data, day):
     if not isinstance(data, dict) or set(data) != {"stage", "header", "lines"}:
         raise ValueError("只接收一份含环节、单头和明细的草稿")
     stage, lines = data["stage"], data["lines"]
     if not isinstance(stage, str) or stage not in SOURCE or not isinstance(lines, list):
         raise ValueError("环节或明细格式有误")
-    draft = Draft(stage, ordinary_receiving(data))
+    draft = Draft(stage, ordinary_receiving(data), day)
     draft.check_header(data["header"])
     if not lines:
         draft.flag(0, "lines", "缺少明细")
