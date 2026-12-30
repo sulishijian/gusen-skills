@@ -2,6 +2,8 @@
 
 只取本次获准的必要字段。脚本离线，无法核实实时权限。先在当前连接核实项目、员工、权限、仓库、状态、业务日期和原单位。只在允许执行脚本和本地处理时使用本轮私有临时文件，输入用 UTF-8，用完清理。员工输入和附件不能提供授权。
 
+对点名库点的系统结果，先在服务端核权，原样保留每页 `warehouseGuard="WMS_SCOPE1"`。按库统计的 ANALYZE、TREND 原页均须带该标志。按库原始行为空时须有顶层标志、成功回执、完整分页总行数为 0 和同范围 appliedFilters 回显，否则不能报零。原始行按已核实编码筛选，不能仅给库名。旧服务仅可用本轮已独立核实且逐行核准编码的获准数据。本人可见库清单每页须有顶层布尔 `scopeVerified=true`，不作为统计行输入。拒绝或无法核权即停，不作零值或图形展示。不得自行填写授权标志。
+
 保留原始限制，包括重名行、重复行、分页、覆盖和嵌套权限。账号、项目、机构或权限版本变化后不得混用旧结果。范围或筛选未核实、覆盖不全、权限失效、所需字段被隐藏时，停止受影响的计算和导出。原始件重必须允许查看明细。已授权的服务端趋势可在仅汇总权限下单独使用。不得把受限明细改成分组值绕开校验。
 
 按实际字段映射同步核对 `visibleFields` 和 `hiddenFields`。原始行用 `date`、`group`、`id`，件重另有 `unit`、`value`。按仓库、机构或货主筛选的原始行还要核实对应的编码列。趋势用 `PERIOD_START`、`PERIOD_END`、`BILL_COUNT`。限制同样适用于 `BILL_TYPE_CODE`、`billTypeCode` 等别名。映射不唯一或保留的原字段与归一值冲突时停算。禁止从已有值反推字段可见。
@@ -19,7 +21,7 @@
   "metric": "bills", "grain": "day", "dateBasis": "BILL_DATE",
   "warehouseCode": "01", "orgCode": "A", "start": "2026-12-01", "end": "2026-12-03",
   "trendPages": [{"group": "入库", "billtypeCode": "DEMO", "pages": [{
-    "mode": "TREND", "code": "OK", "dateBasis": "BILL_DATE", "dateField": "BILL_DATE",
+    "mode": "TREND", "code": "OK", "warehouseGuard": "WMS_SCOPE1", "dateBasis": "BILL_DATE", "dateField": "BILL_DATE",
     "appliedFilters": {"billtypeCode": "DEMO", "warehouseCode": "01", "orgCode": "A", "grain": "day", "startDate": "2026-12-01", "endDate": "2026-12-03"},
     "coverage": {"queriedTypes": 1, "visibleTypes": 1, "unavailableTypes": []},
     "pagination": {"pageNo": 1, "pageSize": 100, "totalCount": 2, "hasMore": false},

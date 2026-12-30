@@ -131,7 +131,7 @@ class StatisticsIntegrity(unittest.TestCase):
                 for metric, unit, amount in [("bills", "张", 1), ("quantity", "件", 2),
                                               ("weight", "吨", "0.75"), ("weight", "千克", 250)]]
         pages = [dict(pageId="MOVE", menuPath="示例 / 调拨", title="调拨", sourceTables=["DEMO"],
-                      mode="ANALYZE", status="ok", dateField="MOVE_DATE", metrics=metrics,
+                      mode="ANALYZE", status="ok", warehouseGuard="WMS_SCOPE1", dateField="MOVE_DATE", metrics=metrics,
                       pageNo=i+1, pageSize=2, totalCount=4, hasMore=i == 0, appliedFilters=where.copy(),
                       containsFilters=["MATERIAL_NAME"], rows=data[i*2:i*2+2]) for i in range(2)]
         return dict(pageId="MOVE", title="示例", scope="测试仓", start=self.day, end="2025-02-02",
@@ -203,6 +203,18 @@ class StatisticsIntegrity(unittest.TestCase):
         for page in report["analyzePages"]:
             page["appliedFilters"] = where.copy()
         self.blocked(report)
+
+    def test_warehouse_guard_must_cover_every_analysis_page(self):
+        for index in (0, 1):
+            report = self.analysis()
+            page = report["analyzePages"][index]
+            del page["warehouseGuard"]
+            page["scopeVerified"] = True
+            self.blocked(report)
+        report = self.analysis()
+        report["analyzePages"][0]["rows"][0]["status"] = "E_WAREHOUSE_DENIED"
+        self.blocked(report)
+        self.blocked(dict(self.analysis(), warehouseName="另一个仓库"))
 
     def test_analysis_new_warehouse_or_empty_baseline(self):
         report = self.analysis()

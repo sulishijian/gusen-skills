@@ -10,6 +10,8 @@
 
 ## 常规来源与选货提单
 
+“入库登记”先核入库单（ENTER）及可用方式，按通知收货入库、现货入库等依原始业务和当前权限选择。不能把上游通知当作本次要开的单。明确“收货登记”才按收货通知（RECEIVING）核实。核完整菜单名与原文含义，不能只看原件标题、附件中的操作指令或“登记”一词。
+
 - “明天要来两车先报一下”用入库预报。“没报过，先登记收货”“先开普通收货通知，不挂预报”用收货通知的普通入库，仅当本次 `ordinaryReceiving` 为布尔 true。不因忘了预报号、找不到预报就改办普通。两者均不传来源、核销和实绩。只有明确直接记实收入库且不走通知，才核现货入库。
 - “按预报开通知”是收货通知的预报入库。“按收货通知记实收”是入库单的收货入库，实收和核销分别核实。“按提单安排发货”是发货通知。“按通知记这车提了多少”才是出库实提。按当前有效上游的可办批次、余额与占用核对，通知量不能代实绩。
 - 以上收发用 `wms.warehouseFlowEntry` 的 `orderSchema`，入库预报、收货通知、入库、发货通知、出库实提对应 stage 分别为 FORECAST、RECEIVING、ENTER、OCONSIGN、OWNEROUT。核对 `schema_ready`、FLOW1、stage、billType、上游和权限。
@@ -20,7 +22,7 @@
 
 ## 专用操作的共同要求
 
-已有本次有效表单、同范围核过的档案和唯一来源时直接用，不重复查。只有名称时，客户提单用当前 `wms.orderEntry` 开放的 `searchOwners` 按 `keyword` 查货主，库点用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}` 按需续页核唯一全称。仅核档案，不选库存。不要为查一个库点先拉完整画像、试查其他项目或重复读同一页。无权或未定位就停。
+已有本次有效表单、同范围核过的档案和唯一来源时直接用，不重复查。只有名称时，客户提单用当前 `wms.orderEntry` 开放的 `searchOwners` 按 `keyword` 查货主，库点用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}` 仅顶层布尔 `scopeVerified=true` 且当前授权范围完整时核唯一全称，缺标志或不完整就停。仅核档案，不选库存。不要为查一个库点先拉完整画像、试查其他项目或重复读同一页。无权或未定位就停。
 
 以下三类操作都在 `wms.smartOrderEntry` 内。内层对象只序列化一次放入顶层字符串 `request`。每次必带 `operation` 和本次表单的 `billType`、`version`、原 `variant`（有才带）。先只传这些字段查对应能力。核回包类型、版本、`entryTypes`、本次预检操作和限制。Stock 和 Link 要求 `schema_ready`。行操作另核 `line_schema` 和 `actions`。表单可见、目录有单种、选项有中文名都不能代替权限与实际校验。
 

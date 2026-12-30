@@ -10,7 +10,7 @@
 
 按 [原生报表](reports.md) 定位。搜索只用名称和 kind，优先用获准候选的 analysis。缺字段语义才读 SCHEMA。核 menuPath、来源、requiredFilters、analysis.dateField 和 metrics。本次明确要“恰好等于”的值若只支持 containsFilters，不能直接用模糊分组合计。未限定的状态不加猜测条件。仅当项目能核实同一口径时才合计。
 
-ANALYZE 看 analysis.warehouseNameKey，PICK 看 projection.warehouseNameKey。声明时才可在 where 里用该键传库点全名，免读整本库点清单。例如键为 warehouseName 时传 `{"warehouseName":"示例库全名"}`，不再传 WAREHOUSE_CODE。库名属于本次筛选，逐页核对 appliedFilters、resolvedWarehouseCode 及已确认范围。多个库码、名称未核实、权限不明或中途换库就停。名称无法定位不能降级查全库。
+ANALYZE 看 analysis.warehouseNameKey，PICK 看 projection.warehouseNameKey。本轮成功 SEARCH 或 SCHEMA 顶层 `warehouseGuard="WMS_SCOPE1"` 且声明相应键时才可在 where 里用该键传库点全名，免读整本库点清单。例如键为 warehouseName 时传 `{"warehouseName":"示例库全名"}`，不再传 WAREHOUSE_CODE。库名属于本次筛选，逐页核对 appliedFilters、resolvedWarehouseCode 及已确认范围。多个库码、名称未核实、权限不明或中途换库就停。名称无法定位不能降级查全库。
 
 `analysis.operation=ANALYZE` 时按实际字段发请求。示例中的页面和字段都要替换，日期含首尾，编码按字符串传。只发员工需要的指标。
 

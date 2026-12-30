@@ -262,6 +262,9 @@ def inspect_metric(rule, get, kind, plan_unit=False):
     else:
         issue = "盘点差异" if rule == "count" else "库存台账差异"
     item = {"issue": issue, "metric": kind, "value": str(value)}
+    if rule == "dispatch" and value < 0:
+        # A signed remainder is a handover clue, not proof of a policy breach.
+        item.update(basis="未实提余量", nextCheck="按来源行核对安排量、累计净实提和适用容差")
     if rule != "ledger":
         item["unit"] = text(get(kind + "Unit"))
     return [item]
@@ -273,6 +276,31 @@ def live_balance(get):
     text(get("qtyUnit"))
     text(get("weightUnit"))
     return qty > 0 or weight > 0
+
+
+def stock_age(source, get, end, results, missing):
+    """Age is one-based. Keep elapsed calendarDays for older handover clients."""
+    limit = source["backlogDays"]
+    operator = source.get("ageOp", "gte")
+    native = "ageDays" in source["fields"]
+    timing = {}
+    try:
+        # Fallback is allowed only for a verified date-only source. Never replace a
+        # withheld, invalid or partially populated age column with an inferred value.
+        if native:
+            age = number(get("ageDays"))
+        else:
+            start = day(get("waitSince"))
+            timing["since"] = start.isoformat()
+            age = (end - start).days + 1
+        require(1 <= age <= end.toordinal() and age == int(age))
+    except ERRORS:
+        missing.append("ageDays" if native else "waitSince")
+        return
+    if age > limit or (operator == "gte" and age == limit):
+        results.append({"issue": "库龄达到提醒阈值", "ageDays": int(age),
+                        "calendarDays": int(age) - 1, "thresholdDays": limit,
+                        "ageOp": operator, "asOf": end.isoformat(), **timing})
 
 
 def timing_checks(source, get, end, results, missing):
@@ -296,6 +324,9 @@ def timing_checks(source, get, end, results, missing):
         except ERRORS:
             missing.append("expiry")
     if "backlogDays" not in source and "backlogMinutes" not in source:
+        return
+    if rule == "stock" and "backlogDays" in source:
+        stock_age(source, get, end, results, missing)
         return
     try:
         # 进入待办的时间独立于开单时间。库龄另按已核实的在库起算日。
@@ -421,6 +452,8 @@ def check_scope(row, columns, scope, verified):
 
 def validate_checks(source, columns, end):
     rule = source["rule"]
+    if "ageOp" in source:
+        require(rule == "stock" and "backlogDays" in source and source["ageOp"] in ("gt", "gte"))
     if "asOf" in source and (rule in GAPS or "backlogDays" in source):
         require(day(source["asOf"]) == end)
     if "noticeDays" in source:
@@ -434,7 +467,10 @@ def validate_checks(source, columns, end):
         require(len(backlog) == 1 and (rule in STATE or rule in GAPS or rule == "stock"))
         threshold = source[backlog[0]]
         require(type(threshold) is int and threshold >= 0)
-        require(columns["waitSince"] not in {columns["date"], TEMPLATES[rule][0], columns.get("deadline")})
+        if "ageDays" in columns and rule == "stock" and "backlogDays" in source:
+            require(all(name != columns["ageDays"] for k, name in columns.items() if k != "ageDays"))
+        else:
+            require(columns["waitSince"] not in {columns["date"], TEMPLATES[rule][0], columns.get("deadline")})
     if "duplicateCoils" in source:
         require(rule == "stock" and type(source["duplicateCoils"]) is bool)
     if rule == "stock":
@@ -491,6 +527,16 @@ def inspect_source(source, scope, incomplete=False, job=None, omitted=None):
         safe_field(field, allow_money=rule == "fee" and kind == "value")
     verified = source.get("filtered", [])
     require(isinstance(verified, list) and set(verified) <= {"warehouse", "org", "date"})
+    pages, partial = get_pages(source, scope)
+    omitted = omitted if omitted is not None else omissions(job or {}, source)
+    if rule == "stock" and "backlogDays" in source:
+        # Resolve one age basis for the entire snapshot, including sparse pages.
+        fields = source.get("fields", {})
+        if ("storage_days" in omitted or "waitSince" not in fields or
+                any("STORAGE_DAYS" in row for rows in pages.values() for row in rows)):
+            source = dict(source, fields={"ageDays": "STORAGE_DAYS", **fields})
+        if "storage_days" in omitted:
+            omitted = omitted | {source["fields"]["ageDays"].casefold()}
     columns = fields_for(source)
     end = date.fromisoformat(scope["end"])
     validate_checks(source, columns, end)
@@ -501,7 +547,6 @@ def inspect_source(source, scope, incomplete=False, job=None, omitted=None):
             used = {columns[k] for k in ("qty", "weight", "qtyFree", "weightFree", "qtyLock", "weightLock")}
             require(len({columns[k] for k in declared} - used) == len(declared))
         verified = [*verified, "date"]
-    pages, partial = get_pages(source, scope)
     by_key, alerts, unknown = {}, {}, 0
     snapshot = None
     for page_no in sorted(pages):
@@ -529,7 +574,6 @@ def inspect_source(source, scope, incomplete=False, job=None, omitted=None):
                     by_key[key] = None
             else:
                 by_key[key] = row
-    omitted = omitted if omitted is not None else omissions(job or {}, source)
     require(not omitted.intersection(k.casefold() for k in keys))
     if omitted.intersection(k.casefold() for k in columns.values()):
         partial = True
