@@ -175,11 +175,11 @@ def _excess(row, source, policy):
             yield _entry(row, kind, "pending", "安排量、累计实绩或单位待核")
             continue
         delta = actual - planned
-        if delta <= 0:
-            continue
         values = dict(unit=unit, actual=actual, standard=planned, delta=delta)
         if not planned:
             yield _entry(row, kind, "pending", "计划量为零，不计算比例", **values)
+            continue
+        if delta <= 0:
             continue
         if (source == "dispatch" and kind == "weight" and row.get("overApplicable") is True
                 and "overPercent" in policy):
@@ -192,7 +192,8 @@ def _excess(row, source, policy):
             ratio = round(delta / planned, 4)
             values.update(ratioPercent=ratio * 100, tolerance=percent)
             if ratio > round(percent / 100, 4):
-                yield _entry(row, kind, "suspect", "实提超出发货重量容差", **values)
+                yield _entry(row, kind, "suspect", "实提超出发货重量容差",
+                             beyondTolerance=delta - planned * percent / 100, **values)
             else:
                 yield _entry(row, kind, "fact", "实提超过安排但未超容差", **values)
         else:

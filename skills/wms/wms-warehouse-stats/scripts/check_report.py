@@ -16,6 +16,16 @@ from check_rules import POLICIES, SOURCES, _days, _number, evaluate
 TITLE = {"01": "超大量提单", "04": "超龄库存", "05": "出入库量差", "10": "超发初筛"}
 SOURCE = {"pickup": "客户提单", "stock": "库存快照", "inbound": "实际入库",
           "outbound": "出库实提", "dispatch": "发货通知"}
+METRIC = {"qty": "数量", "weight": "重量", "ageDays": "库龄",
+          "poundQty": "磅单数量", "poundWeight": "磅重", "row": "本行"}
+PENDING_CHECKS = {
+    "02": ("合同逾期", "有效期限、续签、延期和完结状态"),
+    "03": ("费用逾期未结算", "应结日、净结算额和冲销"),
+    "06": ("未按时完成盘点", "完整计划、变更及实际完成时间"),
+    "07": ("库区位利用", "可用库位全集、容量及观察期"),
+    "08": ("低于最低库存", "应控组合、零结存和有效下限"),
+    "09": ("接近风控阈值", "控货规则、缓冲区间和估值时点"),
+}
 STATUS = {"suspect": "疑点", "fact": "事实", "pending": "待核"}
 SCOPE = {"project", "account", "org", "warehouse", "owner", "permissionVersion", "asOf"}
 QUANTITIES = {"qty", "weight", "actualQty", "actualWeight", "expectedQty", "expectedWeight",
@@ -185,6 +195,11 @@ def classify(code, source, grant, rows, rule):
         ensure(grant.get("netBySource") is True)
     policy = rule.get("policy", {})
     validate_policy(code, policy)
+    if code == "05" and source == "inbound":
+        # A blank expected value on one projected line cannot disappear just
+        # because the scale comparison on that same line was successful.
+        empty = {k: None for k in ("expectedQty", "expectedWeight") if k in grant["visibleFields"]}
+        rows = [empty | r for r in rows]
     flags = {"05": "complete", "10": "overApplicable"}
     key = flags.get(code)
     if key and grant.get("sourceClosed" if key == "complete" else key) is True:
@@ -195,12 +210,24 @@ def classify(code, source, grant, rows, rule):
         obj = (finding.get("bill"), finding.get("rowKey"))
         identities[finding["status"]].add(obj)
     identities["fact"] -= identities["suspect"]
+    # Do not print zero suspects when only raw differences could be checked.
+    standard = (code == "04"
+                or code == "01" and any(k.endswith("Limit") for k in policy)
+                or code == "05" and any(k.endswith("Tolerance") and
+                    (k.startswith("pound") or source == "inbound" and grant.get("sourceClosed") is True)
+                    for k in policy)
+                or code == "10" and source == "dispatch" and "overPercent" in policy
+                and grant.get("overApplicable") is True)
+    needs = sorted({METRIC[f["metric"]] + "：" + f["reason"]
+                    for f in result if f["status"] == "pending"})
     return {
+        "standardApplied": standard,
+        "pendingReasons": needs,
         "scope": "单" if code == "01" else "行",
         "objects": len({r["bill"] for r in rows}) if code == "01" else len(rows),
         "counts": {key: len(keys) for key, keys in identities.items()},
         "basis": rule_basis(code, mode, rule, policy, source, grant),
-        "coverage": "部分可核" if identities["pending"] else "所给范围已核",
+        "coverage": "部分可核" if needs else "所给范围已核",
         "evidence": result,
     }
 
@@ -251,9 +278,11 @@ def check_report(context, sources):
                 item.update(coverage="未核", gap=gap[code])
     label = context.get("scopeLabel", "本次授权范围")
     ensure(token(label))
+    full = context.get("fullChecklist") is True and set(requested) == SOURCES.keys()
     return {"scopeLabel": label, "asOf": scope["asOf"], "period": [scope.get("startDate"), scope.get("endDate")],
             "basis": context["basis"], "checks": checks,
-            "fullChecklist": context.get("fullChecklist") is True and set(requested) == SOURCES.keys()}
+            "fullChecklist": full,
+            "notRun": [{"code": k, "title": v[0], "gap": v[1]} for k, v in PENDING_CHECKS.items()] if full else []}
 
 
 def display(value):
@@ -273,19 +302,21 @@ def markdown(report):
         code, source = item["code"], item["source"]
         title, origin = TITLE[code], SOURCE[source]
         if "gap" in item:
-            lines.append(f"| {title} | {origin} | 未核，{item['gap']} | — | — | — | — |")
+            lines.append(f"| {code} {title} | {origin} | 未核，{item['gap']} | — | — | — | — |")
             continue
         n = item["counts"]
-        lines.append(f"| {title} | {origin} | {item['coverage']} · {display(item['basis'])} | "
-                     f"{item['objects']} {item['scope']} | {n['suspect']} | {n['fact']} | {n['pending']} |")
+        gap = " · " + "，".join(item["pendingReasons"]) if item["pendingReasons"] else ""
+        suspect = n["suspect"] or ("—" if n["pending"] or not item["standardApplied"] else 0)
+        fact = n["fact"] or ("—" if n["pending"] else 0)
+        lines.append(f"| {code} {title} | {origin} | {item['coverage']} · {display(item['basis'])}{gap} | "
+                     f"{item['objects']} {item['scope']} | {suspect} | {fact} | {n['pending']} |")
         for f in item.get("evidence", []):
-            label = {"qty": "数量", "weight": "重量", "ageDays": "库龄",
-                     "poundQty": "磅单数量", "poundWeight": "磅重", "row": "本行"}[f["metric"]]
+            label = METRIC[f["metric"]]
             key = " / ".join(display(f[k]) for k in ("bill", "rowKey") if k in f)
             pieces = []
             for field, caption in (("actual", "实际"), ("standard", "对照"), ("delta", "差额"),
                                    ("ratioPercent", "超出率"), ("tolerance", "容差"),
-                                   ("qty", "在库"), ("weight", "在库")):
+                                   ("beyondTolerance", "超容差"), ("qty", "在库"), ("weight", "在库")):
                 if field in f:
                     unit = "%" if field == "ratioPercent" or field == "tolerance" and code == "10" else (
                         f.get(field + "Unit", f.get("unit", "")))
@@ -293,17 +324,17 @@ def markdown(report):
             details.append(f"- {origin} {key} · {label} · {STATUS[f['status']]} · {display(f['reason'])}"
                            + ("，" + "，".join(pieces) if pieces else ""))
     lines.extend(["", "仅核所列来源与指标。同一对象可能有多项结果，各列、提单与发货两段不相加。"
-                  "缺失或未核不能按零处理。试算与疑点均未登记、未人工确认。"])
+                  "“—”表示未定性或未核全，不能按零处理。试算与疑点均未登记、未人工确认。"])
     if report.get("fullChecklist"):
-        lines.extend(["", "## 其余六项未启动", "",
-                      "下列各项本次未核，未查询相关业务数据或确认异常。", "",
-                      "| 检查 | 正式核验还需 |", "|---|---|",
-                      "| 02 合同逾期 | 有效期限、续签、延期和完结状态 |",
-                      "| 03 费用逾期未结算 | 应结日、净结算额和冲销 |",
-                      "| 06 未按时完成盘点 | 完整计划、变更及实际完成时间 |",
-                      "| 07 库区位利用 | 可用库位全集、容量及观察期 |",
-                      "| 08 低于最低库存 | 应控组合、零结存和有效下限 |",
-                      "| 09 接近风控阈值 | 控货规则、缓冲区间和估值时点 |"])
+        lines.extend(["", "## 十项总览", "", "其余六项未启动，仅列未核原因。", "",
+                      "| 检查 | 本次覆盖 |", "|---|---|"])
+        for code in sorted(TITLE.keys() | PENDING_CHECKS.keys()):
+            if code in TITLE:
+                states = [SOURCE[i["source"]] + " " + i["coverage"] for i in report["checks"] if i["code"] == code]
+                lines.append(f"| {code} {TITLE[code]} | {'，'.join(states)} |")
+            else:
+                title, missing = PENDING_CHECKS[code]
+                lines.append(f"| {code} {title} | 未核，需{missing} |")
     if details:
         lines.extend(["", "## 核对依据", ""] + details)
     return "\n".join(lines)

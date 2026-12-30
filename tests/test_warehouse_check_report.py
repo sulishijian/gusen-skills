@@ -220,3 +220,21 @@ class Reports(unittest.TestCase):
         for page, row in zip(doc["sources"]["pickup"]["pages"], rows):
             page["rows"] = [row]
         self.assertEqual(results(doc)["01", "pickup"]["evidence"][0]["delta"], "5")
+
+    def test_pending_and_unrated_are_distinct_from_zero(self):
+        doc = document()
+        doc["context"]["detail"] = False
+        doc["sources"]["inbound"]["pages"][0]["rows"][0].pop("expectedWeight")
+        r = results(doc)
+        self.assertTrue(r["05", "inbound"]["pendingReasons"])
+        self.assertFalse(r["10", "pickup"]["standardApplied"])
+        self.assertNotIn("evidence", r["05", "inbound"])
+        doc["context"]["detail"] = True
+        self.assertEqual(results(doc)["10", "dispatch"]["evidence"][0]["beyondTolerance"], "1")
+
+    def test_zero_plan_never_certifies_zero_excess(self):
+        doc = document()
+        doc["sources"]["dispatch"]["pages"][0]["rows"][0].update(weight=0, actualWeight=0)
+        part = results(doc)["10", "dispatch"]
+        self.assertEqual(part["counts"]["pending"], 1)
+        self.assertNotIn("ratioPercent", part["evidence"][0])
