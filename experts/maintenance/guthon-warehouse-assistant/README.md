@@ -1,5 +1,11 @@
 # 谷小仓打包
 
+## 钉钉千问办公标准版
+
+从仓库根目录运行 `python -B -X utf8 experts/maintenance/guthon-warehouse-assistant/qwenwork/build_qwenwork.py <新目录>`。先用同级 WorkBuddy 构建器校验公共 Skill 锁定提交、专家入口及引用，再生成千问套件。公共 Skill 和专家专用 Skill 都在原位置维护，千问专有连接与附件规则只改打包适配层，禁止向两边各复制一份源码。
+
+企业套件只上传不含 `-admin` 的 ZIP。管理员接入和验收见[管理员指南](qwenwork/admin-guide.md)。从仓库根目录执行 `python -B -X utf8 -m unittest discover -s tests -p test_warehouse_qwenwork.py` 验证打包、表格与后台安装逻辑。测试只用虚构数据。
+
 ## 2.21.2 稳定性复测
 
 核号按原序给出位置和结果，重复项指回首次位置。仅汇总不返回号码。使用当前解释器的 UTF-8 标准输入，避免预读文件与环境排查。

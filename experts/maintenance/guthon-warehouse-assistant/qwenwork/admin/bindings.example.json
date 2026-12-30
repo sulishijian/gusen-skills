@@ -1,0 +1,9 @@
+[
+  {
+    "organization_id": "<组织标识>",
+    "employee_id": "<本人不可变标识>",
+    "project_id": "<项目标识>",
+    "connector_id": "<企业连接器资源UUID>",
+    "auth_type": "oauth"
+  }
+]
