@@ -120,6 +120,10 @@ class SkillTests(unittest.TestCase):
                             self.assertIsInstance(filters["where"], dict)
                             self.assertIsInstance(filters["metrics"], list)
                         legacy.add(op)
+                    elif op == "EXISTS":
+                        self.assertEqual(set(args), {"operation", "pageId", "metric"})
+                        self.assertRegex(args["metric"], r"^age(?:Gt|Gte):(?:0|[1-9][0-9]{0,7})$")
+                        summary.add(op)
                     elif op == "SEARCH":
                         self.assertEqual(set(args), {"operation", "keyword", "kind"})
                         summary.add(args["kind"])
@@ -138,7 +142,10 @@ class SkillTests(unittest.TestCase):
                         self.assertEqual(set(args), required)
                         self.assertLessEqual(args["startDate"], args["endDate"])
                         summary.add(op)
-            self.assertEqual(summary, {"BILL", "REPORT", "ANALYZE", "SUM", "OWNER"})
+            expected = {"BILL", "REPORT", "ANALYZE", "SUM", "OWNER"}
+            if entry.name == "guthon-warehouse-assistant.md":
+                expected.add("EXISTS")
+            self.assertEqual(summary, expected)
             if entry == ROOT / "skills/wms/wms-report-query/SKILL.md":
                 self.assertLessEqual({"SEARCH", "ANALYZE"}, legacy)
 
