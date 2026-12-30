@@ -22,7 +22,7 @@
 
 ## 专用操作的共同要求
 
-已有本次有效表单、同范围核过的档案和唯一来源时直接用，不重复查。只有名称时，客户提单用当前 `wms.orderEntry` 开放的 `searchOwners` 按 `keyword` 查货主，库点用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}` 按需续页核唯一全称。仅核档案，不选库存。不要为查一个库点先拉完整画像、试查其他项目或重复读同一页。无权或未定位就停。
+已有本次有效表单、同范围核过的档案和唯一来源时直接用，不重复查。只有名称时，客户提单用当前 `wms.orderEntry` 开放的 `searchOwners` 按 `keyword` 查货主，库点用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}` 仅顶层布尔 `scopeVerified=true` 且当前授权范围完整时核唯一全称，缺标志或不完整就停。仅核档案，不选库存。不要为查一个库点先拉完整画像、试查其他项目或重复读同一页。无权或未定位就停。
 
 以下三类操作都在 `wms.smartOrderEntry` 内。内层对象只序列化一次放入顶层字符串 `request`。每次必带 `operation` 和本次表单的 `billType`、`version`、原 `variant`（有才带）。先只传这些字段查对应能力。核回包类型、版本、`entryTypes`、本次预检操作和限制。Stock 和 Link 要求 `schema_ready`。行操作另核 `line_schema` 和 `actions`。表单可见、目录有单种、选项有中文名都不能代替权限与实际校验。
 

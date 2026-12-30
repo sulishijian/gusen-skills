@@ -6,7 +6,7 @@
 
 1. 单项只找对应来源。复用本次已核候选，缺时用 `wms.reportSummary` 的 SEARCH，kind=REPORT，按业务全称找。多报表可用 `wms.queryReportByPage` 的 REPORTS/CATALOG 一次选页，核不可用同名项。交叉核菜单路径、来源、业务字段，不能靠名称相近或试查数据定页。只问是否有超龄库存走已声明的 EXISTS，不取明细。
 2. 缺声明才对选中页调用一次 SCHEMA。核 `columns`、`columnLabels`、`filterDefinitions`、`requiredFilters`、授权的状态和时间字段。按同页、同来源、同筛选、同粒度合并列，01 与 10 共用同范围提单明细。一次结果满足多个检查即复用，不重查。不同日期口径不拼。只在 `projection.operation` 声明 PICK 且未超 maxColumns 时用投影。旧页只用其声明的 REPORT 和原生筛选。字段不足不尝试隐藏列。
-3. `wms.queryReportByPage` 示例只演示 PICK 的字符串参数。按当前声明全部替换，并补齐实际筛选。库点全名须已声明 projection.warehouseNameKey，编码只用已核实值。
+3. `wms.queryReportByPage` 示例只演示 PICK 的字符串参数。按当前声明全部替换，并补齐实际筛选。按仓校验先核仓库权限。库点全名须有本次顶层 `warehouseGuard="WMS_SCOPE1"` 和 projection.warehouseNameKey，编码只用已核实值。无权或未核实立即停，不写零值、疑点或异常。
 
 ```json
 {"pageId":"所选页面","operation":"PICK","filters":"{\"where\":{\"库点字段\":\"库点编码\",\"货主字段\":\"货主编码\",\"时点字段\":\"快照日\"},\"columns\":[\"原行键\",\"在库天数\",\"实物数量\",\"数量单位\",\"实物重量\",\"重量单位\"]}","pageNo":"1","pageSize":"100"}

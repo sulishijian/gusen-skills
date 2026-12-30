@@ -6,7 +6,7 @@
 
 - 顶层仅传字符串 `request`，内层对象序列化一次。无法保证格式不发。客户端报错、参数校验失败、拒绝或超时均立即停止，不重试、不换入口。只查本次对应的方式，内层只有 operation、billType、version 和原 variant（有才带）。后续请求保留同一组表单标识，只换 operation 并增加下文指定的字段。不要传 stage、员工身份、页面参数或空字段。
 - `methodGuide` 只指路。检查返回的 billType、version、状态、`entryTypes`、动作和当次字段。通用表单只能起草时也应独立查指定方式。未开放、返回矛盾或拒绝就停，不换方式或账户试办。查看、可编辑、按钮可用、来源和库存行可见分别核权，不能拿单头权限推断明细。不向员工披露受限对象。切换项目、账套、机构、部门、账号、权限、入口或版本立即隔离旧稿、候选和回执。
-- 基础 `header` 只含 `entryType, company, companyCode, warehouse, warehouseCode`。业务类别必须在本次 `entryTypes` 中，货主和仓库用当前授权档案的全称与编码。先从已核表单、来源或受权查询补齐，员工只需说明业务名称。不能从其他货主、同名仓库或上次对话挪用。待配提单只有名称时，用本项目 `wms.orderEntry` 的 `searchOwners` 传 keyword 核货主，不调 matchStock。核库点直接用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}`，取齐候选，按全称唯一匹配，不拉全量画像。
+- 基础 `header` 只含 `entryType, company, companyCode, warehouse, warehouseCode`。业务类别必须在本次 `entryTypes` 中，货主和仓库用当前授权档案的全称与编码。先从已核表单、来源或受权查询补齐，员工只需说明业务名称。不能从其他货主、同名仓库或上次对话挪用。待配提单只有名称时，用本项目 `wms.orderEntry` 的 `searchOwners` 传 keyword 核货主，不调 matchStock。确需核本人授权清单才用 `wms.personProfile` 的 `{"mode":"WAREHOUSES","pageNo":"1","pageSize":"100"}`，只接受顶层布尔 `scopeVerified=true` 且覆盖完整授权范围的结果。按全称唯一匹配，缺标志或不完整就停，不为猜名遍历库点。
 - 库存和来源须返回 `schema_ready`，选批仅在 `resolve` 指明该操作时调用，预检独立核对 `preview`。预检传 `header` 和 `lines`。在基础单头加业务日 `billDate`（YYYY-MM-DD，不晚于业务当天）和本次真实凭据号 `paperNo`（1 至 30 位汉字、字母、数字或 `_./-`，不能截断），禁止编造。明细 1 至 50 行，同一套单位。每行都带 `rowId, quantity, weight, quantityUnit, weightUnit`，保留原行号及前导零，件重是正数字符串，明细不可用总数平摊。下文只列增补项。
 
 预检另按本次能力核业务时间。仅当 `billTimeSupported` 为布尔 true，允许在预检单头带 `billTime`，用 HH:mm:ss，只有 HH:mm 时补 :00。按 `businessDate` 核业务日。当天缺时间交服务端预检确定，历史补录和允许的未来计划缺时间先问。核对并固定预检回显的时间，改动后重新预检确认。旧入口不能保留指定时间时停在草稿。选批和保存不额外传时间。
