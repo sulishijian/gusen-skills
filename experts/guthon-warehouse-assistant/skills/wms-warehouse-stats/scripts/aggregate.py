@@ -13,6 +13,9 @@ IDENTITY = {"project", "connection", "account", "org", "member", "department", "
             "permissionVersion"}
 MASS_POWER = {"吨": 6, "公吨": 6, "t": 6, "千克": 3, "公斤": 3, "kg": 3, "克": 0, "g": 0}
 LAYERS = ("coverage", "permissions", "pagination", "scope")
+WAREHOUSE_GUARD = "WMS_SCOPE1"
+WAREHOUSE_DENIED = ("WAREHOUSE_DENIED", "E_WAREHOUSE_DENIED")
+WAREHOUSE_UNKNOWN = ("WAREHOUSE_UNVERIFIED", "E_WAREHOUSE_UNVERIFIED")
 LIMITS = set(SCOPE_COLUMNS) | {"startDate", "endDate", "grain", "dateBasis", "dateField", "billtypeCode"}
 ALIASES = {k.casefold(): k for k in LIMITS}
 ALIASES["companycode"] = "ownerCode"
@@ -78,6 +81,10 @@ def report_scope(report):
         if name in report:
             expected[name + "Date"] = report[name]
     result = limits(report, expected)
+    # Only ANALYZE carries a server-resolved name and code on every page.
+    if "analyzePages" not in report and ("warehousename" in normalize(report)
+            or "warehousename" in result or "resolvedWarehouseCode" in report):
+        raise ValueError("暂时无法核实该仓库权限。")
     if "orgCode" in result and "warehouseCode" not in result:
         raise ValueError("机构编码须和仓库编码同时使用")
     return result
@@ -158,10 +165,22 @@ def access(item):
     return str(item.get("access", "detail")).strip().lower()
 
 
-def check_source(item, *, detail=False, row=False, raw=False, fields=(), identity=None):
+def check_source(item, *, detail=False, row=False, raw=False, fields=(), identity=None,
+                 require_warehouse_guard=False):
     """An explicit denial always wins over cached values or a nominal OK."""
     if not isinstance(item, dict):
         raise ValueError("请核对统计数据来源")
+    # A business status or nominal success must not override a warehouse error.
+    for key in ("code", "status", "errorCode", "error"):
+        if key not in item:
+            continue
+        value = item[key]
+        if isinstance(value, str):
+            value = value.strip().upper()
+            if value in WAREHOUSE_DENIED:
+                raise ValueError("当前账号无该仓库权限。")
+            if value in WAREHOUSE_UNKNOWN:
+                raise ValueError("暂时无法核实该仓库权限。")
     flags = ("success", "allowed", "authorized", "canView", "permitted", "queryable", "complete", "verified",
              "scopeVerified", "filtersVerified", "canViewSummary")
     if detail:
@@ -175,7 +194,7 @@ def check_source(item, *, detail=False, row=False, raw=False, fields=(), identit
     if (any(item.get(k, True) is not True for k in flags)
             or (detail and item.get("detailHidden", False) is not False)
             or any(item.get(k, False) is not False for k in ("scopeIncomplete", "revoked", "expired"))
-            or any(item.get(k) for k in ("error", "denied", "partial", "truncated", "unavailableTypes", "missingPages"))
+            or any(item.get(k) for k in ("error", "errorCode", "denied", "partial", "truncated", "unavailableTypes", "missingPages"))
             or code not in ("OK", "SUCCESS")
             or (not row and status not in ("OK", "SUCCESS"))
             or status in ("FAILED", "ERROR", "PARTIAL", "DENIED", "FORBIDDEN", "UNAUTHORIZED",
@@ -202,6 +221,10 @@ def check_source(item, *, detail=False, row=False, raw=False, fields=(), identit
             continue  # Display label, never evidence of current permissions.
         if key in item:
             check_source(item[key], detail=detail, raw=raw, fields=fields, identity=identity)
+    if (item.get("mode") == "WAREHOUSES"
+            or ((require_warehouse_guard or "warehouseGuard" in item)
+                and item.get("warehouseGuard") != WAREHOUSE_GUARD)):
+        raise ValueError("暂时无法核实该仓库权限。")
 
 
 def _scope_filters(scope):
@@ -231,8 +254,10 @@ def check_pages(report, count, expected, evidence):
     if top or not isinstance(pages, list) or not pages:
         raise ValueError("请仅保留一组完整的原始分页证据")
     seen, size = 0, None
+    guarded = "warehouseCode" in expected and (
+        "warehouseGuard" in report or any(isinstance(p, dict) and "warehouseGuard" in p for p in pages))
     for i, page in enumerate(pages, 1):
-        check_source(page, **evidence)
+        check_source(page, require_warehouse_guard=guarded, **evidence)
         claims = limits(page, expected)
         if claims != expected:
             raise ValueError("分页含未核实的额外筛选条件")
@@ -287,7 +312,7 @@ def _trend_counts(pages, expected, basis, positions, evidence):
     counts = [0] * len(positions)
     signature, previous, seen = None, -1, 0
     for number, page in enumerate(pages, 1):
-        check_source(page, **evidence)
+        check_source(page, require_warehouse_guard="warehouseCode" in expected, **evidence)
         selected = limits(page, dict(expected, dateBasis=basis))
         if _scope_filters(selected) != _scope_filters(expected):
             raise ValueError("趋势未核实仓库、机构或货主范围")
@@ -419,6 +444,8 @@ def analyze(report):
             or not set(metrics) <= {"bills", "quantity", "weight"}):
         raise ValueError("请指定本次获准的单个分析指标")
     effective = dict(where)
+    if "warehousename" in normalize(where) and "warehouseName" not in where:
+        raise ValueError("请按已核实的报表仓库筛选字段取数")
     if "warehouseName" in where:
         name = where["warehouseName"]
         resolved = pages[0].get("resolvedWarehouseCode") if isinstance(pages[0], dict) else None
@@ -429,7 +456,8 @@ def analyze(report):
                 or any(not isinstance(p, dict) or p.get("resolvedWarehouseCode") != resolved for p in pages)):
             raise ValueError("库点全名与本次匹配结果未核实")
         effective["WAREHOUSE_CODE"] = resolved
-    elif any(not isinstance(p, dict) or "resolvedWarehouseCode" in p for p in pages):
+    elif ("warehouseName" in report or "resolvedWarehouseCode" in report
+          or any(not isinstance(p, dict) or "resolvedWarehouseCode" in p for p in pages)):
         raise ValueError("库点核名结果与查询方式不符")
     scope = report_scope(dict(report, filters=effective))
     if (_scope_filters(scope) != _scope_filters(normalize(effective))
@@ -453,7 +481,7 @@ def analyze(report):
     seen, days, selected = set(), set(), set()
     signature, offset = None, 0
     for index, page in enumerate(pages, 1):
-        check_source(page, **evidence)
+        check_source(page, require_warehouse_guard="warehouseCode" in scope, **evidence)
         entries, contains = page.get("rows"), page.get("containsFilters")
         tables, menu = page.get("sourceTables"), page.get("menuPath")
         if (page.get("mode") != "ANALYZE" or page.get("status") != "ok"
@@ -488,9 +516,9 @@ def analyze(report):
             if not buckets[0][0] <= day <= ends[-1]:
                 raise ValueError("分析日期超出范围")
             days.add(day)
+            check_source(row, row=True, **evidence)
             if row["METRIC"] != metric:
                 continue
-            check_source(row, row=True, **evidence)
             unit = row.get("SOURCE_UNIT")
             validate_unit(unit, metric)
             if (type(row.get("MISSING_ROWS")) is not int or row["MISSING_ROWS"] != 0
@@ -550,6 +578,13 @@ def _aggregate(report, evidence, scope):
         if metric != "weight":
             raise ValueError("只有明确的重量可以换算单位")
         target_power = mass_power(target)
+    if "warehouseCode" in scope and not report["rows"]:
+        # No row can confirm the selected warehouse. Require a scoped zero receipt.
+        if (report.get("warehouseGuard") != WAREHOUSE_GUARD
+                or not (report.get("code") == "OK" or report.get("status") == "ok")
+                or window(report).get("totalCount") != 0
+                or _scope_filters(normalize(report.get("appliedFilters", {}))) != _scope_filters(scope)):
+            raise ValueError("暂时无法核实该仓库权限。")
     check_pages(report, len(report["rows"]), scope, evidence)
     checks = _scope_filters(scope)
     buckets = list(periods(start, end, report["grain"]))

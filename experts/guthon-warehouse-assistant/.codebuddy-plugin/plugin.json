@@ -1,6 +1,6 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.23.1",
+  "version": "2.23.2",
   "description": "Check warehouse documents and compare daily volumes from employee-supplied spreadsheets or a connected WMS, subject to current permissions.",
   "author": {
     "name": "谷神仓储"

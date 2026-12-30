@@ -15,7 +15,7 @@
 - `searchOwners` 查已审核可选货主。`keyword` 匹配全称、简称、编码、助记码。只查原全称或指定条件，`none` 就停，请员工核对名称，不自行缩词。同条件包括在途请求均不重复。
 - `candidates` 唯一全称或编码精确命中可带入。模糊命中即使一条仍按原序供选。`hasMore` 提示缩词，新条件重编号。“货主2”按刚显示的完整编码用 `searchOwners` 单传 `ownerCode` 复核，不能同时传 `keyword`。一致后将系统全称填 `header.company`，编码填 `companyCode`。
 - 无可用结果或“都不是”请补简称、关键词或编码。拒绝、参数错误、超时、不可用、回包异常立即停止，不改参重试。旧版仅 `resolve` 时传 `company`，核 `companyStatus` 和档案，不借用其他客商名录。
-- `resolve` 传 `warehouse`，核 `warehouseStatus`。`none/multiple` 先请员工核对全名或区分项。仅明确要列可见库点时按权限分页查 `wms.personProfile` 的 `WAREHOUSES`。选择复核后填 `header.warehouse` 与 `warehouseCode`。
+- `resolve` 传 `warehouse`，核 `warehouseStatus`。`none/multiple` 先请员工核对全名或区分项。仅明确要列可见库点时按权限分页查 `wms.personProfile` 的 `WAREHOUSES`，每页须成功且顶层布尔 `scopeVerified=true`，缺标志或身份不符立即停。选择复核后填 `header.warehouse` 与 `warehouseCode`。
 
 ## 库存
 
