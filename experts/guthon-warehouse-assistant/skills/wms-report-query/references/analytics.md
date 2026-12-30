@@ -18,7 +18,7 @@ ANALYZE 看 analysis.warehouseNameKey，PICK 看 projection.warehouseNameKey。�
 {"pageId":"所选页面","operation":"ANALYZE","filters":"{\"where\":{\"_DEMO_DATE_DATE_START_\":\"2026-04-01\",\"_DEMO_DATE_DATE_END_\":\"2026-04-30\",\"WAREHOUSE_CODE\":\"示例库码\",\"COMPANY_CODE\":\"示例货主码\"},\"metrics\":[\"bills\",\"weight\"]}","pageNo":"1","pageSize":"100"}
 ```
 
-- 对照 mode、pageId、dateField、metrics、appliedFilters、每页 pageNo、pageSize、totalCount、hasMore 和实际行数。总数是分组行数。每页取齐前不报全期结果。日分组、投影不强塞进 BATCH，仅在 batch.reportOperations 明确声明时合批。常规查报表和多单续查沿用 [BATCH](bills.md#批查明细与续页)。
+- 对照 mode、pageId、dateField、metrics、appliedFilters、每页 pageNo、pageSize、totalCount、hasMore 和实际行数。总数是分组行数。每页取齐前不报全期结果。日分组、投影不强塞进 BATCH，仅在 batch.reportOperations 明确声明时合批。一般报表按原条件顺序续页，已确认合批的多单才用 [BATCH](bills.md#批查明细与续页)。
 - rows 每行用 BUSINESS_DAY、METRIC、SOURCE_UNIT 唯一定位。AMOUNT 为该组总量。bills 已按同一业务日的本单号去重，不能把月份、库点或货主重叠的分组合计成总张数。quantity 按各原单位分列，weight 按每组原单位换算再汇总。缺页、重复组、日期越界或筛选冲突停算。MISSING_ROWS 大于零、缺数或缺单位只影响相关指标和时段。不可视作零，也不能由此判断区间排名或增幅。完整空结果可报范围内没有记录。
 - 重量按实收或实提字段对应的原单位。明确的吨与千克按 1 吨等于 1000 千克换算，先算后舍入。同一行合计不再乘件数。无单位旧汇总、派生 GOODS_WEIGHT_KG 不作依据。若与派生列冲突注明“按明细单位换算”，对账前需核实。单量和重量的峰值分开算，列齐并列项。
 

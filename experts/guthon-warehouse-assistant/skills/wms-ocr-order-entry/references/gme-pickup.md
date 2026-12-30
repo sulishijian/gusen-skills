@@ -12,10 +12,10 @@
 {"request":"{\"operation\":\"searchOwners\",\"keyword\":\"示例货主\"}"}
 ```
 
-- `searchOwners` 查已审核可选货主。`keyword` 匹配全称、简称、编码、助记码。先查原全称或指定条件，只有 `none` 且原文有明确字号时补查字号一次。同条件包括在途请求均不重复。
+- `searchOwners` 查已审核可选货主。`keyword` 匹配全称、简称、编码、助记码。只查原全称或指定条件，`none` 就停，请员工核对名称，不自行缩词。同条件包括在途请求均不重复。
 - `candidates` 唯一全称或编码精确命中可带入。模糊命中即使一条仍按原序供选。`hasMore` 提示缩词，新条件重编号。“货主2”按刚显示的完整编码用 `searchOwners` 单传 `ownerCode` 复核，不能同时传 `keyword`。一致后将系统全称填 `header.company`，编码填 `companyCode`。
-- 无可用结果或“都不是”请补简称、关键词或编码。拒绝、超时、不可用、回包异常停止。仅明确参数类型错误可按签名修正后重查一次。旧版仅 `resolve` 时传 `company`，核 `companyStatus` 和档案，不借用其他客商名录。
-- `resolve` 传 `warehouse`，核 `warehouseStatus`。`none/multiple` 可按页查 `wms.personProfile` 的 `WAREHOUSES`，按库点专名及所属单位区分。选择复核后填 `header.warehouse` 与 `warehouseCode`。
+- 无可用结果或“都不是”请补简称、关键词或编码。拒绝、参数错误、超时、不可用、回包异常立即停止，不改参重试。旧版仅 `resolve` 时传 `company`，核 `companyStatus` 和档案，不借用其他客商名录。
+- `resolve` 传 `warehouse`，核 `warehouseStatus`。`none/multiple` 先请员工核对全名或区分项。仅明确要列可见库点时按权限分页查 `wms.personProfile` 的 `WAREHOUSES`。选择复核后填 `header.warehouse` 与 `warehouseCode`。
 
 ## 库存
 
@@ -28,7 +28,7 @@
 - 有指定卷号时核对当前 orderSchema。仅当声明 `coilField=coil` 且为现货或明细发货时，在匹配和预检的原行都带 `coil`，逐字符核对返回的 `GOODS_CODESTR2`，保留前导零。质量异议、指定卷号无法验证、汇总库存指定卷号都转待核。无权或无合格候选不等于库存为零。
 - 更正卷批号、货主、仓库、品规、件重或单位后清掉失效选项、游标、旧预检和授权。重新匹配整单，按批次累计复核，不复用旧编号。
 - `stock_matched` 只代表查询完成。核对 `rows` 与原行一一对应，检查货主、仓库、物资、批号、单位、扣除前行用量后的可供量及原单其他条件。`matched` 将 `stock.STOCK_KEY` 写入本行 `stockKey`。缺行、重复、不可用或余量不足只标记受影响行，不推断零库存。
-- `multiple` 按行编号 `candidates`，列原始入库与汇总批号、差异字段、可供数重及单位，批号重复或缺失时展示完整库存标识。每页至多 5 条。`hasMore` 时仅该行传 `afterStockKey=nextStockKey`，移除该行 `stockKey`，保留全部行和顺序。编号接续，续页一条仍需选，空页保留先前候选。
+- `multiple` 按行编号 `candidates`，列原始入库与汇总批号、差异字段、可供数重及单位，批号重复或缺失时展示完整库存标识。每页至多 5 条。`hasMore` 时仅该行传 `afterStockKey=nextStockKey`，移除该行 `stockKey`，保留全部行和顺序。编号接续，续页一条仍需选。空页、重复页或游标未前进立即停，保留已核候选，不判唯一。
 - “第3行选2”按当时编号取完整键。批号或尾号须唯一，未查全不凭尾号选。移除游标，带全部行重做匹配，累计核同库存多行需求。条件变化重列受影响行，失效或不足时清除失效选择，按行说明原因。
 
 ## 预检与保存

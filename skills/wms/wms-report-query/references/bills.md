@@ -32,7 +32,7 @@
 
 ## 批查单头
 
-支持 `BILLS` 的连接先查 `{"pageId":"BILLS","operation":"SCHEMA"}`。回包顶层有 `findMany.operation=FIND_MANY` 时优先使用。需逐单分页、混合请求，或只声明批量 FIND 时，按下文合为 BATCH，不逐单调用。旧版无批查时用 `FIND`，或在类型与日期已确认时用 `LIST` 精确核号。拒绝或失败不换入口重试。
+仅当确需批查且本次尚无能力声明时，支持 `BILLS` 的连接才查 `{"pageId":"BILLS","operation":"SCHEMA"}`。回包顶层有 `findMany.operation=FIND_MANY` 时优先使用。需逐单分页、混合请求，或只声明批量 FIND 时，按下文合为 BATCH，不逐单调用。旧版无批查时优先在类型与日期已确认时用 `LIST` 精确核号。需大量翻页或逐单 `FIND` 时先说明成本并等待员工确认。拒绝或失败不换入口重试。
 
 按单种分组。指定名称而编码未知，仍要限定类型。连接已验证支持精确全称且名称唯一时可以全称作为 `filters.billtypeCode`，否则先定向取码。比如查“入库预报”，用下例核对目录，完整分页后取唯一全称匹配且可按单号查的 `billTypeCode`。无匹配或不唯一时停下确认。仅员工确实未限定类型、对象已确定为单号且允许跨类型时才省略 `billtypeCode`。
 

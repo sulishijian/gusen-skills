@@ -1,5 +1,7 @@
 # 收发专用流程（FLOW1）
 
+仅咨询一般做法时按[咨询规则](../SKILL.md#先分清咨询和办理)回答后停止。查本项目表单或具体业务时，只使用当前连接已核实原名的 `wms.warehouseFlowEntry`。唯一顶层参数 `request` 是字符串，内层对象序列化一次。身份、项目、授权或参数格式不清不发。已得同一权限和环节的有效结果就复用。客户端报错、参数校验失败、拒绝或超时均立即停止，不重试、不换入口。保存结果不明仅核原回执。
+
 仅在当前业务匹配下方专用协议时使用。先开待配需求、按预报直收入库、从现货直发、按汇总出库、引用外部单或修改草稿明细，按[本次专用方式](methods.md)独立核权。其他单据按[动态表单](dynamic.md)核对。表中字段只供这个接口使用。当前表单若新增了接口无法承载的必填项、关键值或特殊联动，保留草稿，转原页面核实。可用[本地预查](../scripts/check_draft.py)核对 FLOW1 参数，不能据此认定已获预检或保存权限。
 
 核对结果中的 `question` 仅提示一项仍需员工提供的信息。`issues` 的行序用于程序定位，提问按原始页码和行号。仅在数字行号唯一且对应原行时沿用问题中的行号。看到“本次列表第几行”或跨页重号时，先对回原件，不能拿局部行序当原单行号。缺货主编码、仓库编码时先匹配已获准的档案。空问题不能当作核对通过。
@@ -18,7 +20,7 @@
 
 同一项跨行补改时改用 `edits` 数组，最多 50 行。每项按上例给出唯一原始 rowId，before 仅在键不存在时为 null。只补缺项时在本地输入顶层加 `fillBlanksOnly: true`，遇到已有值或待核值保留整份原稿。沿用[本地修改规则](dynamic.md#本地修改规则)整批核对，单位冲突、卷号重复、来源已变或任一行未核实都不能先改部分行。核销数重、实绩与计划分别确认，不能相互套用。“每行各 2 吨”和“两行共 2 吨”要分清，总量不能自动平摊。
 
-只使用当前项目元数据确认的 `wms.warehouseFlowEntry`。应用层原名、身份、项目或连接不清就停。唯一顶层参数为字符串 request，内层对象序列化一次。以下均为虚构格式，不得照用示例编号。
+以下仅为已知协议的示例。单种和阶段须按当前项目验证，不得照用示例编号。
 
 | 环节 | stage | 直接上游 | 额外要求 |
 |---|---|---|---|
@@ -32,15 +34,11 @@
 **普通收货只开通知。** “没报过，先把送来的货登一下”已表达不引用预报的收货登记，无需员工说出专业名称。只说没有预报号、查不到预报或预报保存失败，不能当作选择普通入库。不能删除旧稿的来源字段改办，前次保存结果不明先查原回执。按预报的收货通知仍要逐行核上游。后续实际入库用 ENTER 和“收货入库”，引用当前生效可用的收货通知，另行核实实收和核销，不沿用通知量。
 
 1. 先查能力。例如 `{"request":"{\"operation\":\"orderSchema\",\"stage\":\"RECEIVING\"}"}`。仅接受 status 为 schema_ready、protocol 为 FLOW1、stage 一致。当前编码以 billType 为准，来源看 sourceType。previewOrder、saveOrder、orderStatus 各为布尔 true 才能办理相应动作。普通收货还必须由当前范围的 RECEIVING `orderSchema` 返回 `ordinaryReceiving` 为布尔 `true`。缺失、关闭、字符串或数字均只保留草稿，不调用预检。不能靠本地核对通过、用户输入该标志或其他项目已开放来替代。预检关闭时预检调用零次，保存或回查关闭时保存调用零次。没有权限只说明当前不能办理，不泄露受限信息。
-2. 员工给出货主和仓库时合并匹配，内层如 `{"operation":"resolve","stage":"ENTER","company":"示例货主","warehouse":"示例仓库"}`，可另传 companyCode 精确核货主。分别核 `owners` 和 `warehouses`，只有本次范围内全称或指定编码唯一吻合才能沿用，任一项未匹配都不能预检。近似名称不替换，候选不唯一时请本人选择。送货方或司机不能代认货主。普通收货查物料时用 `resolve`、`stage: "RECEIVING"`、已核实的货主和仓库全称及编码，另带 `sku` 对象，仅填 product、material、spec、origin。无需选上游批次，不传 sourceLookup、sourceNo。先核原规格，查无时请员工核对原文，不能用另一规格试开或断言整个系统没有档案。
-3. 预检内层对象如下。数值均为不带单位的字符串。明细 1 到 50 行，按原行号核算。整单一个货主、一个库点、同一套单位。需引用来源时整单只用一个直接来源。每次分批必须有自己真实且唯一的业务凭据号 paperNo，将写在备注中。它与上游系统号、合同号、销售提单号、钢卷号分别核实。没有独立凭据号不能自编。
+2. 员工给出货主和仓库时合并匹配，示例如 `{"request":"{\"operation\":\"resolve\",\"stage\":\"ENTER\",\"company\":\"示例货主\",\"warehouse\":\"示例仓库\"}"}`，可另传 companyCode 精确核货主。分别核 `owners` 和 `warehouses`，只有本次范围内全称或指定编码唯一吻合才能沿用，任一项未匹配都不能预检。近似名称不替换，候选不唯一时请本人选择。送货方或司机不能代认货主。普通收货查物料时用 `resolve`、`stage: "RECEIVING"`、已核实的货主和仓库全称及编码，另带 `sku` 对象，仅填 product、material、spec、origin。无需选上游批次，不传 sourceLookup、sourceNo。先核原规格，查无时请员工核对原文，不能用另一规格试开或断言整个系统没有档案。
+3. 预检请求示例如下。数值均为不带单位的字符串。明细 1 到 50 行，按原行号核算。整单一个货主、一个库点、同一套单位。需引用来源时整单只用一个直接来源。每次分批必须有自己真实且唯一的业务凭据号 paperNo，将写在备注中。它与上游系统号、合同号、销售提单号、钢卷号分别核实。没有独立凭据号不能自编。
 
 ```json
-{
-  "operation":"previewOrder","stage":"ENTER",
-  "header":{"paperNo":"DEMO-01","billDate":"2026-12-14","company":"示例货主","warehouse":"示例仓库","companyCode":"001","warehouseCode":"002","sourceNo":"DEMO-SH-01","entryType":"收货入库","complete":"0","evidence":"过磅单"},
-  "lines":[{"rowId":"01","sourceBatch":"0001","product":"热轧卷","material":"Q235B","spec":"5.5*1500","origin":"示例厂","quantity":"1","quantityUnit":"卷","weight":"9.95","weightUnit":"吨","metering":"磅计","coil":"DEMO-C01","sourceQuantity":"1","sourceWeight":"10"}]
-}
+{"request":"{\"operation\":\"previewOrder\",\"stage\":\"ENTER\",\"header\":{\"paperNo\":\"DEMO-01\",\"billDate\":\"2026-12-14\",\"company\":\"示例货主\",\"warehouse\":\"示例仓库\",\"companyCode\":\"001\",\"warehouseCode\":\"002\",\"sourceNo\":\"DEMO-SH-01\",\"entryType\":\"收货入库\",\"complete\":\"0\",\"evidence\":\"过磅单\"},\"lines\":[{\"rowId\":\"01\",\"sourceBatch\":\"0001\",\"product\":\"热轧卷\",\"material\":\"Q235B\",\"spec\":\"5.5*1500\",\"origin\":\"示例厂\",\"quantity\":\"1\",\"quantityUnit\":\"卷\",\"weight\":\"9.95\",\"weightUnit\":\"吨\",\"metering\":\"磅计\",\"coil\":\"DEMO-C01\",\"sourceQuantity\":\"1\",\"sourceWeight\":\"10\"}]}"}
 ```
 
 - 每行保留原始 `rowId` 文本与页码、行号的对应关系，保留前导零。专用入口的行标识最多 40 个 UTF-16 单元，不能截短或按回包顺序重排。入库预报、收货通知、入库的数量和入库核销数量均须为正整数，重量独立核对。实收、核销分别核对可用余额，不得用其中一个补另一个。
@@ -50,6 +48,6 @@
 - 返回 previewed 只代表预检。只预检且无差异时，只答“预检通过，未保存。”不展示整单、不追问是否保存。员工要求保存时先把返回的 header、lines、总数重、凭据落备注和业务影响向员工说清。回执绑定本人本项目本机构本部门和环节。预检约 30 分钟有效。
 - 逐行以 `lines[].coil` 为最终卷号。按原始 rowId 精确匹配 `sourceCoilRows` 数组，向员工注明对应行的卷号由来源带出。它不是列表位置。与原稿冲突、对应不明时停下核对。若返回 `carNoMasked`，只按原样显示脱敏车号，例如“车号 ***08”。短号只显示“***”，没有则省略，不反推、不补全。上述两个返回字段不写入下一次请求。
 - 来源带出的卷号也参加整单查重。同卷多行或按卷计数出现非整数时，预检返回 `review_required`，先问是否分切、分批、重复录入或计量单位有误。不能自动合并、取整、改单位、删卷号或直接保存。
-- 确认后内层只传 `{"operation":"saveOrder","stage":"ENTER","orderToken":"原预检令牌","confirm":"YES"}`。回查只传 `{"operation":"orderStatus","stage":"ENTER","orderToken":"原预检令牌"}`。一单一回执，禁止跨环节、账户、项目或部门借用。
+- 确认后只传 `{"request":"{\"operation\":\"saveOrder\",\"stage\":\"ENTER\",\"orderToken\":\"原预检令牌\",\"confirm\":\"YES\"}"}`。回查只传 `{"request":"{\"operation\":\"orderStatus\",\"stage\":\"ENTER\",\"orderToken\":\"原预检令牌\"}"}`。一单一回执，禁止跨环节、账户、项目或部门借用。
 - 仅 saved、detailsVerified 为 true 且有对应 bill.BILL_CODE 时报告已保存。普通收货核对入库方式和无上游关联，有来源的单据核验来源类型、原单号与批次，入库另核核销数重，发货和实提另核实物码单。历史凭据只允许回查当前权限下的原号。返回 review_required 且 detailsVerified 为 false 时，有可见原号就说“已有单号，明细待核，请勿重开”，无权查看则不报号。不得从当前库存倒推原明细或重建回执。
 - save_unknown 若带已核明细和单号，说明“单据已核实，来源占用待确认”，仅以原回执查状态。其余 save_unknown、超时、尝试保存后只查到 previewed 或 expired 一律待核实。原回执无法核实就交授权人员核查。禁止重发、换号、解锁、绕过校验或尝试其他工具。

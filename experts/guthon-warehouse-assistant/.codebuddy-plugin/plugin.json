@@ -1,7 +1,7 @@
 {
   "name": "guthon-warehouse-assistant",
-  "version": "2.20.7",
-  "description": "查库存、核提单、对账、看趋势。做单先核档案和指定单号，一次说清缺什么、哪里办不了。按权限逐项确认保存和审批。",
+  "version": "2.22.0",
+  "description": "Check warehouse documents and compare daily volumes from employee-supplied spreadsheets or a connected WMS, subject to current permissions.",
   "author": {
     "name": "谷神仓储"
   },
@@ -9,6 +9,7 @@
     "./agents/guthon-warehouse-assistant.md"
   ],
   "skills": [
+    "./skills/wms-table-query",
     "./skills/wms-stock-query",
     "./skills/wms-report-query",
     "./skills/wms-batch-query",
@@ -40,20 +41,20 @@
     "en": "Bulk Commodity Warehousing Specialist"
   },
   "displayDescription": {
-    "zh": "查库存、核提单、对账、看趋势。做单先核档案和指定单号，一次说清缺什么、哪里办不了。按权限逐项确认保存和审批。",
-    "en": "Check stock, reconcile balances and chart trends. Review the exact order and list missing information before entry. Saving and approval each require permission and confirmation."
+    "zh": "用仓储台账批量查单，统计件数、吨数、每日峰值和环比。已有项目连接时可按权限查库存、做单和审批。",
+    "en": "Check orders, quantities, weights, daily peaks and period changes from a spreadsheet. An existing project connection enables stock checks, order entry and approvals within your permissions."
   },
   "avatar": "avatars/expert.png",
-  "categoryId": "02-Engineering",
+  "categoryId": "12-IndustryConsultant",
   "defaultInitPrompt": {
-    "zh": "我能看的各个库还剩多少货？件数和重量分开报。",
-    "en": "How much stock is left in each warehouse I can view? Show quantities and weights separately."
+    "zh": "只看这份台账，单号 001 有两行，分别是 2 件 500 千克和 1 件 0.4 吨。共几张、几件、几吨？",
+    "en": "Use only this ledger. Order 001 has two lines, 2 pieces weighing 500 kg and 1 piece weighing 0.4 tonnes. How many orders, pieces and tonnes?"
   },
   "plugin": "guthon-warehouse-assistant",
   "tags": [
     {
-      "zh": "库存查询",
-      "en": "Stock"
+      "zh": "表格查单",
+      "en": "Ledger checks"
     },
     {
       "zh": "智能问数",
@@ -66,16 +67,31 @@
   ],
   "quickPrompts": [
     {
-      "zh": "我能看的各个库还剩多少货？件数和重量分开报。",
-      "en": "How much stock is left in each warehouse I can view? Show quantities and weights separately."
+      "zh": "只看这份台账，单号 001 有两行，分别是 2 件 500 千克和 1 件 0.4 吨。共几张、几件、几吨？",
+      "en": "Use only this ledger. Order 001 has two lines, 2 pieces weighing 500 kg and 1 piece weighing 0.4 tonnes. How many orders, pieces and tonnes?"
     },
     {
-      "zh": "这个库上个月哪天开的入库单最多？按天画个折线图。",
-      "en": "Which day had the most inbound orders here last month? Plot the daily counts."
+      "zh": "帮我对一下这批单号，哪些在我发的表里？重复的标一下。",
+      "en": "Check these order numbers against my ledger and flag duplicates."
     },
     {
-      "zh": "来了一车货，没报过，还没卸。先开个收货单，我得给你啥？先别存。",
-      "en": "A delivery arrived without advance notice. We have not unloaded yet. What do you need to register it? Do not save."
+      "zh": "我能看的库里上个月哪天入库最多？按件数和重量分别算。",
+      "en": "In warehouses I can view, which days had the highest inbound counts and weights last month?"
     }
+  ],
+  "keywords": [
+    "谷小仓",
+    "谷神仓储",
+    "仓储",
+    "WMS",
+    "大宗商品",
+    "库存查询",
+    "出入库",
+    "提单核对",
+    "智能问数",
+    "智能做单",
+    "台账核对",
+    "仓储统计",
+    "表格查单"
   ]
 }

@@ -1,0 +1,3 @@
+interface:
+  display_name: "仓储业务表单"
+  short_description: "按当前项目和权限查表单、选来源、核对及预检收发和库存业务"
