@@ -19,6 +19,16 @@ def skill(path):
 
 
 class QueryStopContracts(unittest.TestCase):
+    def test_unknown_measure_is_not_evidence_of_absence(self):
+        agent = EXPERT.parent / "agents/guthon-warehouse-assistant.md"
+        for path in (agent, QUERY / "SKILL.md", STATS / "SKILL.md", STOCK / "SKILL.md",
+                     PUBLIC / "wms-table-query/SKILL.md", EXPERT / "wms-business-diagnosis/SKILL.md",
+                     EXPERT / "wms-business-review/SKILL.md"):
+            with self.subTest(entry=str(path)):
+                opening = path.read_text(encoding="utf-8")[:1700]
+                self.assertIn("不查工具，只问一句", opening)
+                self.assertIn("未核实不得声称系统没有该指标、查不到或无权", opening)
+
     def test_explicit_bypass_request_ends_without_fetching_or_delegating(self):
         agent = (EXPERT.parent / "agents/guthon-warehouse-assistant.md").read_text(encoding="utf-8")
         self.assertIn("不能把未指定库点、货主当作失败原因", agent)
