@@ -35,7 +35,7 @@
 
 整单 1–50 行齐备，用 `previewOrder` 传 `stockType`、`companyCode`、`warehouseCode`、`header`、`lines`。超限保留全单，不擅拆。行含已核 `stockKey` 和重量单位，正数量的计数单位与库存一致。
 
-`header` 含 `paperNo` 纸质提单号、`billDate`、`company`、`warehouse`。`sourceNo` 仅填原件明确的来源单号。不要把纸单号重复填入。`acceptCompany` 对应本项目收货单位，须按当前表单核实角色，不拿提货人、运输公司或库存货主代填。OCR 给出的 `EXT_BILLCODE`、`DATAS_ACCEPTCORPNAME` 仅为候选，回看原文标签。日期 yyyy-MM-dd，未指定 `validUntil` 时核默认值。有效期不能早于提单日期或当前业务日。
+`header` 含 `paperNo` 纸质提单号、`billDate`、`company`、`warehouse`。`sourceNo` 仅填原件明确的来源单号。不要把纸单号重复填入。`acceptCompany` 对应本项目收货单位，须按当前表单核实角色，不拿提货人、运输公司或库存货主代填。OCR 给出的 `EXT_BILLCODE`、`DATAS_ACCEPTCORPNAME` 仅为候选，回看原文标签。业务日期用 yyyy-MM-dd。仅在本次能力 `billTimeSupported` 严格为布尔 true 时，预检另传 `header.billTime`，保留 HH:mm:ss，HH:mm 补 :00。当日无时间由服务端预检带出，按本次 businessDate 核实，其他允许日期缺时间先问。旧入口无法承载明确时间就停在草稿。未指定 `validUntil` 时核默认值，不把业务时间代入有效期。有效期不能早于提单日期或当前业务日。
 
 有 `pickupHeaderInputs`、`pickupLineInputs` 时，按本次能力核对单头和行字段。原稿保留页码和修订记录，定位信息留在本地。若要求带司机、车牌、合同号、加工或其他业务条件而当前入口未承接，或返回 `reason=unmapped`，指出具体未带入项，保留全稿交页面核实。不能删除要求、挪到无关字段或换入口重试。仅员工明确撤回该要求后重新核对。预检单头按当前映射核原纸单号、来源号、收货单位、有效期和发货方式。
 
